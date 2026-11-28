@@ -20,17 +20,25 @@ public final class SignalingClient implements WebSocket.Listener {
     }
 
     private final Handler handler;
+    private final SessionCommands commands;
     private final HttpClient http = HttpClient.newHttpClient();
     private final StringBuilder partial = new StringBuilder();
     private volatile WebSocket socket;
     private volatile boolean closedByUs = false;
     private CompletableFuture<Object> sendChain = CompletableFuture.completedFuture(null);
 
-    public SignalingClient(Handler handler) {
+    public SignalingClient(Handler handler, SessionCommands commands) {
         this.handler = handler;
+        this.commands = commands;
     }
 
     public void connect(URI uri) {
+        try {
+            commands.validateServer(uri);
+        } catch (IllegalArgumentException error) {
+            handler.onError(error);
+            return;
+        }
         http.newWebSocketBuilder().buildAsync(uri, this).whenComplete((ws, error) -> {
             if (error != null && !closedByUs) handler.onError(error);
         });
@@ -39,11 +47,25 @@ public final class SignalingClient implements WebSocket.Listener {
     public void send(String type) {
         JsonObject object = new JsonObject();
         object.addProperty("type", type);
-        sendText(object.toString());
+        send(object);
     }
 
     public void send(JsonObject object) {
-        sendText(object.toString());
+        JsonObject copy = object.deepCopy();
+        commands.execute(() -> {
+            if (closedByUs) return;
+            try {
+                JsonObject outgoing = commands.prepare(copy);
+                if (outgoing != null && !closedByUs) sendText(outgoing.toString());
+            } catch (Exception error) {
+                if (!closedByUs) {
+                    closedByUs = true;
+                    WebSocket ws = socket;
+                    if (ws != null) ws.abort();
+                    handler.onError(error);
+                }
+            }
+        });
     }
 
     private synchronized void sendText(String text) {
@@ -64,6 +86,10 @@ public final class SignalingClient implements WebSocket.Listener {
     @Override
     public void onOpen(WebSocket webSocket) {
         this.socket = webSocket;
+        if (closedByUs) {
+            webSocket.abort();
+            return;
+        }
         webSocket.request(1);
         handler.onOpen();
     }
@@ -75,7 +101,7 @@ public final class SignalingClient implements WebSocket.Listener {
             String text = partial.toString();
             partial.setLength(0);
             try {
-                handler.onMessage(JsonParser.parseString(text).getAsJsonObject());
+                if (!closedByUs) handler.onMessage(JsonParser.parseString(text).getAsJsonObject());
             } catch (RuntimeException e) {
                 // tin nhắn hỏng thì bỏ qua
             }

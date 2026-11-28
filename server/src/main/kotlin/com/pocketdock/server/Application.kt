@@ -21,7 +21,7 @@ import kotlin.time.Duration.Companion.seconds
 fun main() {
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8081
     embeddedServer(Netty, port = port, host = "0.0.0.0") {
-        module()
+        module(rmiPorts = RmiPorts.fromEnv())
     }.start(wait = true)
 }
 
@@ -47,6 +47,7 @@ private fun iceServersFromEnv(): JsonArray {
 fun Application.module(
     store: SessionStore = defaultStore(),
     iceServers: JsonArray = iceServersFromEnv(),
+    rmiPorts: RmiPorts? = null,
 ) {
     val webDir = File(System.getenv("WEB_DIR") ?: "../web").absoluteFile
     log.info("Thư mục web: $webDir")
@@ -63,9 +64,20 @@ fun Application.module(
         maxFrameSize = 65536L
     }
 
+    val coordinator = SessionCoordinator(store, iceServers)
+    val rmi = try {
+        rmiPorts?.let { RmiServer(coordinator, it) }
+    } catch (e: Exception) {
+        coordinator.close()
+        throw e
+    }
+    monitor.subscribe(ApplicationStopped) {
+        try { rmi?.close() } finally { coordinator.close() }
+    }
+
     routing {
         get("/health") { call.respondText("ok") }
-        signaling(store, iceServers)
+        coordinator.install(this)
         staticFiles("/", webDir)
     }
 }

@@ -1,6 +1,6 @@
 # PocketDock
 
-**Sử dụng Java, Kotlin và WebRTC để xây dựng hệ thống PocketDock kết nối thiết bị di động thành thiết bị ngoại vi không dây cho máy tính theo mô hình P2P**
+**Sử dụng Java, Kotlin, Java RMI và WebRTC để xây dựng hệ thống PocketDock kết nối thiết bị di động thành thiết bị ngoại vi không dây cho máy tính theo mô hình P2P**
 
 Đồ án cơ sở 4, Trường Đại học Công nghệ thông tin và Truyền thông Việt - Hàn (VKU). Giảng viên hướng dẫn: ThS. Nguyễn Thanh Cẩm. Nhóm thực hiện: Nguyễn Hữu Quốc Bảo, Nguyễn Tam Huy Hoàng.
 
@@ -29,6 +29,8 @@ Không làm: màn hình mở rộng thật, trình điều khiển ảo tự vi�
 
 Đã xong và đã chạy thử trên Ubuntu với iPhone: ghép nối bằng mã QR, truyền hình thử và tiếng thử, dùng webcam và micro của điện thoại, giữ phòng 90 giây để nối lại, lưu lịch sử vào cơ sở dữ liệu, màn hình kiểm tra hệ thống.
 
+Đã bổ sung Java RMI cho quản lý phiên desktop–server trên cùng máy tính, có kiểm thử tích hợp RMI/WebSocket trên Ubuntu. Phần RMI và bản đóng gói mới chưa được thử trên Windows thật.
+
 Đã viết xong nhưng **chưa thử trên máy Windows thật** (chờ đợt mượn máy W2): chụp màn hình thật, điều khiển chuột bằng chạm, lấy âm thanh của máy tính, đưa tiếng micro vào VB-Cable. Trên Ubuntu các phần này tự tắt và dùng hình thử, tiếng bíp để vẫn chạy được.
 
 Để dành khi triển khai công khai: đóng gói bằng Docker, thuê máy chủ và tên miền riêng, máy chủ TURN tự dựng.
@@ -38,6 +40,7 @@ Không làm: màn hình mở rộng thật, trình điều khiển ảo tự vi�
 ```text
 pocketdock/
 ├── server/           Máy chủ Kotlin (Ktor): tạo phiên, kiểm tra mã, chuyển tin giữa hai bên
+├── rmi-api/          Giao diện Java RMI và kiểu dữ liệu dùng chung giữa máy chủ, máy tính
 ├── web/              Trang web mở trên điện thoại (HTML, CSS, JavaScript)
 ├── desktop/          Ứng dụng máy tính (Java, JavaFX, webrtc-java)
 │   └── audio-helper/ Chương trình phụ C# lấy âm thanh máy tính, và bản giả để thử trên Ubuntu
@@ -53,9 +56,21 @@ pocketdock/
 - Trang web: HTML, CSS, JavaScript thuần, không dùng framework.
 - Windows: chương trình phụ C# (.NET Framework 4.8, NAudio) để lấy âm thanh; đóng gói bằng jpackage trên GitHub Actions.
 
+### Java RMI trong quản lý phiên
+
+Desktop dùng Java RMI để tạo phiên, cho phép hoặc từ chối điện thoại, kết thúc phiên và truy vấn trạng thái. Máy chủ Kotlin/JVM triển khai giao diện Java trong `rmi-api/`; bộ điều phối phiên dùng chung trạng thái với WebSocket và xử lý tuần tự các thay đổi.
+
+- **Java RMI:** nghiệp vụ quản lý phiên giữa hai tiến trình desktop và server trên cùng máy tính, kể cả chế độ `--auto`.
+- **WebSocket:** gắn kết nối desktop vào phiên đã tạo; điện thoại ghép nối, nhận thông báo; hai bên trao đổi SDP/ICE và nối lại phiên.
+- **WebRTC:** truyền hình, tiếng và thao tác chạm giữa máy tính và điện thoại theo mô hình P2P.
+
+Registry RMI mặc định dùng cổng 1099, dịch vụ dùng cổng 1100; cả hai chỉ lắng nghe tại `127.0.0.1`. Mỗi phiên có mã quyền quản lý 256 bit riêng, không đưa vào mã QR và không gửi cho điện thoại. Mã này được giữ trong desktop khi nối lại WebSocket, rồi mất hiệu lực khi phiên bị xóa. Điện thoại chỉ dùng trình duyệt, không gọi RMI.
+
+Bản đầu chưa hỗ trợ RMI qua mạng giữa hai máy. Nếu dùng máy chủ từ xa hoặc máy chủ cũ, đặt `POCKETDOCK_SESSION_TRANSPORT=websocket` trên desktop để dùng luồng quản lý phiên WebSocket tương thích. Desktop không tự đổi sang WebSocket khi RMI lỗi.
+
 ## Chạy thử trên máy phát triển
 
-Cần JDK 21 và cloudflared (để điện thoại truy cập được qua HTTPS). Mở ba cửa sổ dòng lệnh:
+Cần JDK 21 và cloudflared (để điện thoại truy cập được qua HTTPS). Giữ các thư mục `server/`, `desktop/`, `rmi-api/` cùng cấp khi build. Bảo đảm các cổng 8081, 1099, 1100 chưa bị chiếm. Mở ba cửa sổ dòng lệnh:
 
 ```bash
 # 1. Máy chủ
@@ -67,6 +82,8 @@ cloudflared tunnel --url http://localhost:8081
 # 3. Ứng dụng máy tính (dán địa chỉ trycloudflare.com của bước 2)
 cd desktop && POCKETDOCK_PUBLIC_URL=https://xxxx.trycloudflare.com ./gradlew run
 ```
+
+Nếu đổi cổng RMI, đặt biến môi trường tương ứng cho cả hai tiến trình; không đưa các cổng RMI qua đường hầm HTTPS.
 
 Quét mã QR bằng điện thoại cùng mạng Wi-Fi, rồi chọn "Cho phép" trên máy tính. Địa chỉ trycloudflare.com đổi sau mỗi lần chạy. Sau khi sửa mã máy chủ phải khởi động lại máy chủ và quét mã QR mới.
 
@@ -97,6 +114,9 @@ GitHub Actions dựng bản chạy cho Windows ở mỗi lần đẩy mã lên (
 | `TOKEN_TTL_SECONDS` | Thời gian mã QR còn hiệu lực (giây) | 120 |
 | `STUN_URLS` | Danh sách máy chủ STUN | STUN của Google |
 | `WEB_DIR` | Thư mục trang web mà máy chủ phát | `../web` |
+| `POCKETDOCK_RMI_REGISTRY_PORT` | Cổng registry RMI, đặt giống nhau trên server và desktop | 1099 |
+| `POCKETDOCK_RMI_SERVICE_PORT` | Cổng dịch vụ RMI của server, khác cổng registry | 1100 |
+| `POCKETDOCK_SESSION_TRANSPORT` | Desktop dùng `rmi` (server cùng máy) hoặc `websocket` (tương thích) để quản lý phiên | `rmi` |
 | `POCKETDOCK_SERVER` | Địa chỉ máy chủ mà ứng dụng máy tính nối tới | `http://localhost:8081` |
 | `POCKETDOCK_PUBLIC_URL` | Địa chỉ điện thoại sẽ mở (phải là HTTPS) | giống `POCKETDOCK_SERVER` |
 | `POCKETDOCK_DB` | File cơ sở dữ liệu SQLite | `~/.pocketdock/pocketdock.db` |

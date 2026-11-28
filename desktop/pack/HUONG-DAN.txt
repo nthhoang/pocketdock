@@ -8,6 +8,7 @@ PocketDock - hướng dẫn chạy nhanh trên Windows
 2. Chạy
 - Bấm đúp Chay-PocketDock.bat.
 - Lần đầu chương trình tự tải cloudflared (công cụ tạo địa chỉ HTTPS) về thư mục .pocketdock\tools trong thư mục người dùng, có thể mất vài phút tùy mạng.
+- Máy chủ và desktop trao đổi quản lý phiên qua Java RMI trên cùng máy (cổng 1099, 1100); cần để hai cổng này trống. Không cần mở các cổng này trên bộ định tuyến.
 - Chờ cửa sổ PocketDock hiện mã QR, quét bằng điện thoại, rồi bấm "Cho phép" trên máy tính.
 - Đóng cửa sổ PocketDock thì máy chủ và đường hầm cũng tự tắt.
 

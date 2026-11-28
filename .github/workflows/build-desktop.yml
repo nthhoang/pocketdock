@@ -4,6 +4,7 @@ on:
     paths:
       - 'desktop/**'
       - 'server/**'
+      - 'rmi-api/**'
       - 'web/**'
       - '.github/workflows/build-desktop.yml'
   workflow_dispatch:
@@ -34,7 +35,7 @@ jobs:
       - name: Build máy chủ để đóng gói cùng
         run: |
           cd ../server
-          ./gradlew installDist
+          ./gradlew test installDist
           ls build/install/pocketdock-server/lib
           test -f build/install/pocketdock-server/bin/pocketdock-server.bat
 
@@ -54,7 +55,7 @@ jobs:
           SRV=../server/build/install/pocketdock-server/lib
           MODS=$(jdeps --ignore-missing-deps --multi-release 21 --print-module-deps \
             --class-path "app/build/install/app/lib/*;$SRV/*" app/build/install/app/lib/app.jar $SRV/pocketdock-server-*.jar) || MODS=java.base
-          EXTRA=java.sql,java.net.http,java.desktop,java.logging,java.management,java.naming,java.xml,java.prefs,jdk.unsupported,jdk.crypto.ec
+          EXTRA=java.rmi,java.sql,java.net.http,java.desktop,java.logging,java.management,java.naming,java.xml,java.prefs,jdk.unsupported,jdk.crypto.ec
           echo "jdeps: $MODS"
           echo "list=$MODS,$EXTRA" >> "$GITHUB_OUTPUT"
 
@@ -95,6 +96,8 @@ jobs:
           ls dist/PocketDock/audio-helper | grep -i "NAudio"
           dist/PocketDock/audio-helper/PocketDock.AudioHelper.exe --version
           test -f dist/PocketDock/server/bin/pocketdock-server.bat
+          ls dist/PocketDock/app | grep "rmi-api"
+          ls dist/PocketDock/server/lib | grep "rmi-api"
           test -f dist/PocketDock/web/index.html
           test -f dist/PocketDock/Chay-PocketDock.bat
           test -f dist/PocketDock/runtime/bin/java.exe
@@ -115,6 +118,9 @@ jobs:
           echo "--- server-smoke.log ---"
           tail -30 server-smoke.log || true
           if [ "$ok" = 1 ]; then echo "may chu tra loi /health"; curl -s http://localhost:18081/ | head -c 300; echo; fi
+          if [ "$ok" = 1 ]; then
+            timeout 30 dist/PocketDock/runtime/bin/java.exe -cp "dist/PocketDock/server/lib/*" com.pocketdock.rmi.SessionControlProbe || ok=0
+          fi
           powershell -NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { \$_.CommandLine -like '*Application[K]t*' } | ForEach-Object { Stop-Process -Id \$_.ProcessId -Force }" || true
           test "$ok" = 1
 

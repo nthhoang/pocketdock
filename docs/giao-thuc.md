@@ -2,17 +2,37 @@
 
 Máy tính và điện thoại trao đổi tin nhắn dạng JSON với máy chủ qua WebSocket (đường dẫn `/ws`). Mỗi tin có trường `type`. Khung tin tối đa 64 KB, máy chủ chỉ chuyển tiếp những trường cần thiết. Hình và tiếng không đi qua máy chủ mà đi trực tiếp giữa hai thiết bị.
 
+## Quản lý phiên (Java RMI)
+
+Giao diện `com.pocketdock.rmi.SessionControl` nằm trong `rmi-api/`, được server đăng ký với tên `PocketDockSessions`. Registry mặc định ở `127.0.0.1:1099`, dịch vụ ở `127.0.0.1:1100`. Hai cổng chỉ mở trên loopback; không chuyển tiếp qua cloudflared.
+
+| Lời gọi | Kết quả |
+|---|---|
+| `createSession()` | `SessionTicket(sessionId, controlToken)`, trong đó `controlToken` là quyền quản lý 256 bit |
+| `approve(sessionId, controlToken)` | `true` khi chuyển từ chờ duyệt sang kết nối, `false` nếu trạng thái không phù hợp |
+| `reject(sessionId, controlToken)` | Xóa phiên, gửi `rejected` cho điện thoại |
+| `endSession(sessionId, controlToken)` | Xóa phiên, gửi `bye` cho điện thoại |
+| `status(sessionId, controlToken)` | Trạng thái `WAITING`, `PENDING_APPROVAL`, `CONNECTED` hoặc `EXPIRED` khi QR đã hết hạn nhưng desktop chưa thay phiên |
+
+Mọi lời gọi ngoài tạo phiên đều kiểm tra quyền quản lý; phiên đã bị xóa hoặc mã sai gây `SecurityException`. `controlToken` khác mã ghép nối trong QR và mã tiếp tục; chỉ desktop giữ nó, không ghi vào nhật ký. Mã này sống qua các lần nối lại WebSocket nhưng không sống qua lần khởi động lại desktop/server.
+
+Sau khi tạo phiên qua RMI, desktop gửi `attach_session` qua WebSocket với `sessionId` và `controlToken`. Máy chủ kiểm tra quyền, gắn socket vào phiên rồi trả `session_created` với mã ghép nối cho QR. Chỉ sau đó desktop mới hiện QR. Các lời gọi RMI và xử lý WebSocket dùng chung bộ điều phối để tránh thay đổi trạng thái đồng thời. Phiên chưa được gắn socket sẽ được xóa khi hết hạn QR.
+
+Luồng cũ qua `create_session`, `approve`, `reject`, `bye` vẫn có cho desktop đặt `POCKETDOCK_SESSION_TRANSPORT=websocket`. Các lệnh WebSocket `approve`, `reject`, `bye` không quản lý được phiên đã tạo bằng RMI. Không có cơ chế tự hạ sang luồng cũ khi RMI lỗi.
+
 ## Tin nhắn với máy chủ (WebSocket)
 
 | Tin | Hướng | Ý nghĩa |
 |---|---|---|
-| `create_session` | máy tính gửi | Xin tạo phòng mới |
+| `create_session` | máy tính gửi | Xin tạo phòng mới trong chế độ tương thích WebSocket |
+| `attach_session` | máy tính gửi | Gắn socket vào phiên RMI bằng mã quyền quản lý |
+| `control_rejected` | máy chủ gửi máy tính | Không được gắn socket: mã sai, phiên không chờ hoặc đã có desktop |
 | `session_created` | máy chủ gửi | Trả về mã phòng, mã xác thực, thời hạn và danh sách STUN/TURN |
 | `session_expired` | máy chủ gửi | Mã đã hết hạn |
 | `join` | điện thoại gửi | Xin vào phòng, kèm mã phòng, mã xác thực và thông tin thiết bị |
 | `waiting_approval` | máy chủ gửi | Báo điện thoại đang chờ máy tính cho phép |
 | `join_request` | máy chủ gửi | Báo máy tính có thiết bị xin vào |
-| `approve` / `reject` | máy tính gửi | Cho phép hoặc từ chối |
+| `approve` / `reject` | máy tính gửi | Cho phép hoặc từ chối trong chế độ tương thích WebSocket |
 | `rejected` | máy chủ gửi | Báo điện thoại bị từ chối |
 | `joined` | máy chủ gửi | Báo điện thoại đã vào, kèm danh sách STUN/TURN, mã tiếp tục và thời hạn giữ phòng |
 | `join_rejected` | máy chủ gửi | Vào phòng không được; lý do: `not_found`, `bad_token`, `expired`, `already_used`, `too_many_attempts` |

@@ -25,6 +25,7 @@ val rtcClassifier = when {
 }
 
 dependencies {
+    implementation(project(":rmi-api"))
     implementation("org.openjfx:javafx-base:$fxVersion:$fxPlatform")
     implementation("org.openjfx:javafx-graphics:$fxVersion:$fxPlatform")
     implementation("org.openjfx:javafx-controls:$fxVersion:$fxPlatform")

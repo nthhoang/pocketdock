@@ -7,6 +7,13 @@ import io.ktor.websocket.Frame
 import io.ktor.websocket.WebSocketSession
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
+import com.pocketdock.rmi.SessionTicket
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.cancel
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -29,7 +36,7 @@ import kotlin.coroutines.cancellation.CancellationException
 
 private val json = Json { ignoreUnknownKeys = true }
 
-private class Room(val session: SessionStore.Session) {
+private class Room(val session: SessionStore.Session, val controlToken: String? = null) {
     // Một bên đang tạm vắng thì trường tương ứng là null
     @Volatile
     var desktop: WebSocketSession? = null
@@ -80,13 +87,19 @@ private suspend fun WebSocketSession.closeQuietly(reason: String) {
     }
 }
 
-fun Route.signaling(store: SessionStore, iceServers: JsonArray) {
-    val rooms = ConcurrentHashMap<String, Room>()
-    val windowSec = store.resumeWindowMillis / 1000
+class SessionCoordinator(private val store: SessionStore, private val iceServers: JsonArray) : AutoCloseable {
+    private val mutex = Mutex()
+    private class Connection(val self: WebSocketSession, val clientKey: String) {
+        var myRoom: Room? = null
+        var joinedRoom: Room? = null
+    }
+    private val rooms = ConcurrentHashMap<String, Room>()
+    private val windowSec = store.resumeWindowMillis / 1000
     // Việc đếm giờ giữ phòng phải sống lâu hơn kết nối WebSocket của bên vừa rời
-    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
-    suspend fun dropRoom(room: Room, reason: String) {
+    private suspend fun dropRoom(room: Room, reason: String) {
+        room.session.state = SessionStore.State.EXPIRED
         rooms.remove(room.session.id)
         store.remove(room.session.id)
         room.phone?.let {
@@ -96,261 +109,327 @@ fun Route.signaling(store: SessionStore, iceServers: JsonArray) {
     }
 
     // Hết thời gian giữ phòng mà bên vắng mặt chưa quay lại thì xóa phòng và báo bên còn lại
-    fun scheduleAwayExpiry(room: Room, role: SessionStore.Role) {
+    private fun scheduleAwayExpiry(room: Room, role: SessionStore.Role) {
         scope.launch {
             delay(store.resumeWindowMillis + 1_000)
-            if (rooms[room.session.id] !== room) return@launch
-            if (!store.expireAway(room.session.id, role)) return@launch
-            rooms.remove(room.session.id)
-            if (role == SessionStore.Role.PHONE) {
-                room.desktop?.sendMsg(msg("device_left"))
-            } else {
-                room.phone?.let {
-                    it.sendMsg(msg("bye", "reason" to "desktop_timeout"))
-                    it.closeQuietly("desktop_timeout")
+            mutex.withLock {
+                if (rooms[room.session.id] !== room) return@withLock
+                if (!store.expireAway(room.session.id, role)) return@withLock
+                room.session.state = SessionStore.State.EXPIRED
+                rooms.remove(room.session.id)
+                if (role == SessionStore.Role.PHONE) {
+                    room.desktop?.sendMsg(msg("device_left"))
+                } else {
+                    room.phone?.let {
+                        it.sendMsg(msg("bye", "reason" to "desktop_timeout"))
+                        it.closeQuietly("desktop_timeout")
+                    }
                 }
             }
         }
     }
 
-    webSocket("/ws") {
-        val self: WebSocketSession = this
+    private fun scheduleWaitingExpiry(room: Room) {
+        scope.launch {
+            delay(store.ttlMillis)
+            mutex.withLock {
+                if (rooms[room.session.id] !== room) return@withLock
+                if (store.expireIfWaiting(room.session.id)) {
+                    if (room.desktop == null) dropRoom(room, "expired")
+                    else room.desktop?.sendMsg(msg("session_expired"))
+                }
+            }
+        }
+    }
 
-        // Khi chạy sau đường hầm Cloudflare, địa chỉ thật của người dùng nằm trong header này
-        val clientKey = call.request.headers["CF-Connecting-IP"]
-            ?: call.request.headers["X-Forwarded-For"]?.substringBefore(',')?.trim()
-            ?: call.request.local.remoteHost
+    private fun authenticatedRoom(id: String?, token: String?): Room? {
+        val room = id?.let { rooms[it] } ?: return null
+        val expected = room.controlToken ?: return null
+        return if (token != null && MessageDigest.isEqual(expected.toByteArray(), token.toByteArray())) room else null
+    }
 
-        var myRoom: Room? = null      // kết nối này là máy tính
-        var joinedRoom: Room? = null  // kết nối này là điện thoại
+    suspend fun createManaged(): SessionTicket = mutex.withLock {
+        val session = store.create()
+        val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val controlToken = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        val room = Room(session, controlToken)
+        rooms[session.id] = room
+        scheduleWaitingExpiry(room)
+        SessionTicket(session.id, controlToken)
+    }
 
-        try {
-            for (frame in incoming) {
-                if (frame !is Frame.Text) continue
-                val m = parse(frame.readText()) ?: continue
+    suspend fun manage(id: String?, token: String?, action: String): String = mutex.withLock {
+        val room = authenticatedRoom(id, token) ?: throw SecurityException("Invalid session credentials")
+        when (action) {
+            "approve" -> if (!approveRoom(room)) return@withLock "INVALID_STATE"
+            "reject" -> rejectRoom(room)
+            "end" -> dropRoom(room, "desktop_disconnect")
+            "status" -> {}
+            else -> throw IllegalArgumentException("Unknown action")
+        }
+        room.session.state.name
+    }
 
-                when (m.str("type")) {
-                    "create_session" -> {
-                        if (joinedRoom != null) continue
-                        myRoom?.let { dropRoom(it, "new_session") }
-                        val session = store.create()
-                        val room = Room(session)
-                        room.desktop = self
-                        rooms[session.id] = room
-                        myRoom = room
-                        sendMsg(
-                            msg(
-                                "session_created",
-                                "sessionId" to session.id,
-                                "token" to session.token,
-                                "expiresInSec" to store.ttlMillis / 1000,
-                                "iceServers" to iceServers,
-                            )
-                        )
-                        launch {
-                            delay(store.ttlMillis)
-                            if (store.expireIfWaiting(session.id)) sendMsg(msg("session_expired"))
-                        }
+    private suspend fun approveRoom(room: Room): Boolean {
+        if (room.desktop == null || room.phone == null || !store.approve(room.session.id)) return false
+        room.phone?.sendMsg(msg("joined", "iceServers" to iceServers,
+            "resumeToken" to store.resumeToken(room.session.id, SessionStore.Role.PHONE),
+            "resumeWindowSec" to windowSec))
+        room.desktop?.sendMsg(msg("resume_info",
+            "resumeToken" to store.resumeToken(room.session.id, SessionStore.Role.DESKTOP),
+            "resumeWindowSec" to windowSec))
+        return true
+    }
+
+    private suspend fun rejectRoom(room: Room) {
+        rooms.remove(room.session.id)
+        store.reject(room.session.id)
+        room.phone?.let { it.sendMsg(msg("rejected")); it.closeQuietly("rejected") }
+    }
+
+    fun install(route: Route) {
+        route.webSocket("/ws") {
+            val connection = Connection(this,
+                call.request.headers["CF-Connecting-IP"]
+                    ?: call.request.headers["X-Forwarded-For"]?.substringBefore(',')?.trim()
+                    ?: call.request.local.remoteHost)
+            try {
+                for (frame in incoming) {
+                    if (frame !is Frame.Text) continue
+                    val m = parse(frame.readText()) ?: continue
+                    if (!mutex.withLock { process(connection, m) }) break
+                }
+            } finally {
+                withContext(NonCancellable) { mutex.withLock { disconnected(connection) } }
+            }
+        }
+    }
+
+    private suspend fun process(connection: Connection, m: JsonObject): Boolean = with(connection) {
+        val self = connection.self
+        // All events and RMI commands share the coordinator mutex.
+        suspend fun sendMsg(text: String) = self.sendMsg(text)
+        suspend fun closeQuietly(reason: String) = self.closeQuietly(reason)
+        when (m.str("type")) {
+            "create_session" -> {
+                if (joinedRoom != null) return@with true
+                myRoom?.let { dropRoom(it, "new_session") }
+                val session = store.create()
+                val room = Room(session)
+                room.desktop = self
+                rooms[session.id] = room
+                myRoom = room
+                sendMsg(
+                    msg(
+                        "session_created",
+                        "sessionId" to session.id,
+                        "token" to session.token,
+                        "expiresInSec" to store.ttlMillis / 1000,
+                        "iceServers" to iceServers,
+                    )
+                )
+                scheduleWaitingExpiry(room)
+            }
+
+            "attach_session" -> {
+                if (joinedRoom != null || myRoom?.let { rooms[it.session.id] === it } == true) return@with true
+                val room = authenticatedRoom(m.str("sessionId"), m.str("controlToken"))
+                if (room == null || room.desktop != null || room.session.state != SessionStore.State.WAITING) {
+                    sendMsg(msg("control_rejected"))
+                    return@with false
+                }
+                room.desktop = self
+                myRoom = room
+                sendMsg(msg("session_created", "sessionId" to room.session.id,
+                    "token" to room.session.token, "expiresInSec" to store.ttlMillis / 1000,
+                    "iceServers" to iceServers))
+            }
+
+            "join" -> {
+                if (myRoom != null || joinedRoom != null) return@with true
+                val result = store.join(m.str("sessionId"), m.str("token"), clientKey)
+                val session = when (result) {
+                    is SessionStore.JoinResult.Failed -> {
+                        sendMsg(msg("join_rejected", "reason" to result.error.name.lowercase()))
+                        closeQuietly("join_rejected")
+                        return@with false
                     }
+                    is SessionStore.JoinResult.Ok -> result.session
+                }
+                val room = rooms[session.id]
+                if (room == null) {
+                    sendMsg(msg("join_rejected", "reason" to "not_found"))
+                    closeQuietly("join_rejected")
+                    return@with false
+                }
+                room.phone = self
+                joinedRoom = room
+                val device = (m.str("deviceInfo") ?: "Thiết bị không rõ").take(60)
+                sendMsg(msg("waiting_approval"))
+                room.desktop?.sendMsg(msg("join_request", "device" to device))
+            }
 
-                    "join" -> {
-                        if (myRoom != null || joinedRoom != null) continue
-                        val result = store.join(m.str("sessionId"), m.str("token"), clientKey)
-                        val session = when (result) {
-                            is SessionStore.JoinResult.Failed -> {
-                                sendMsg(msg("join_rejected", "reason" to result.error.name.lowercase()))
-                                closeQuietly("join_rejected")
-                                return@webSocket
-                            }
-                            is SessionStore.JoinResult.Ok -> result.session
-                        }
-                        val room = rooms[session.id]
+            "approve" -> {
+                val room = myRoom ?: return@with true
+                if (room.desktop !== self) return@with true
+                if (room.controlToken == null) approveRoom(room)
+            }
+
+            "reject" -> {
+                val room = myRoom ?: return@with true
+                if (room.controlToken == null && room.desktop === self) {
+                    rejectRoom(room)
+                    myRoom = null
+                }
+            }
+
+            // Nối lại phòng sau khi tạm vắng, bằng mã tiếp tục được cấp lúc bấm Cho phép
+            "resume" -> {
+                if (myRoom != null || joinedRoom != null) return@with true
+                val role = when (m.str("role")) {
+                    "desktop" -> SessionStore.Role.DESKTOP
+                    else -> SessionStore.Role.PHONE
+                }
+                when (val result = store.resume(m.str("sessionId"), role, m.str("resumeToken"), clientKey)) {
+                    is SessionStore.ResumeResult.Failed -> {
+                        sendMsg(msg("resume_rejected", "reason" to result.error.name.lowercase()))
+                        closeQuietly("resume_rejected")
+                        return@with false
+                    }
+                    is SessionStore.ResumeResult.Ok -> {
+                        val room = rooms[result.session.id]
                         if (room == null) {
-                            sendMsg(msg("join_rejected", "reason" to "not_found"))
-                            closeQuietly("join_rejected")
-                            return@webSocket
+                            sendMsg(msg("resume_rejected", "reason" to "not_found"))
+                            closeQuietly("resume_rejected")
+                            return@with false
                         }
-                        room.phone = self
-                        joinedRoom = room
-                        val device = (m.str("deviceInfo") ?: "Thiết bị không rõ").take(60)
-                        sendMsg(msg("waiting_approval"))
-                        room.desktop?.sendMsg(msg("join_request", "device" to device))
-                    }
-
-                    "approve" -> {
-                        val room = myRoom ?: continue
-                        if (room.desktop !== self) continue
-                        if (store.approve(room.session.id)) {
-                            room.phone?.sendMsg(
-                                msg(
-                                    "joined",
-                                    "iceServers" to iceServers,
-                                    "resumeToken" to store.resumeToken(room.session.id, SessionStore.Role.PHONE),
-                                    "resumeWindowSec" to windowSec,
-                                )
-                            )
+                        if (role == SessionStore.Role.PHONE) {
+                            val old = room.phone
+                            room.phone = self
+                            joinedRoom = room
+                            val device = (m.str("deviceInfo") ?: "Thiết bị không rõ").take(60)
                             sendMsg(
                                 msg(
-                                    "resume_info",
-                                    "resumeToken" to store.resumeToken(room.session.id, SessionStore.Role.DESKTOP),
+                                    "resumed",
+                                    "role" to "phone",
+                                    "iceServers" to iceServers,
+                                    "resumeToken" to result.newToken,
                                     "resumeWindowSec" to windowSec,
                                 )
                             )
+                            room.desktop?.sendMsg(msg("device_back", "device" to device))
+                            if (old != null && old !== self) old.closeQuietly("replaced")
+                        } else {
+                            val old = room.desktop
+                            room.desktop = self
+                            myRoom = room
+                            sendMsg(
+                                msg(
+                                    "resumed",
+                                    "role" to "desktop",
+                                    "iceServers" to iceServers,
+                                    "resumeToken" to result.newToken,
+                                    "resumeWindowSec" to windowSec,
+                                    "phonePresent" to (room.phone != null),
+                                )
+                            )
+                            room.phone?.sendMsg(msg("desktop_back"))
+                            if (old != null && old !== self) old.closeQuietly("replaced")
                         }
                     }
+                }
+            }
 
-                    "reject" -> {
-                        val room = myRoom ?: continue
-                        rooms.remove(room.session.id)
-                        store.reject(room.session.id)
-                        myRoom = null
-                        room.phone?.let {
-                            it.sendMsg(msg("rejected"))
-                            it.closeQuietly("rejected")
-                        }
-                    }
+            // Chuyển tiếp thông tin nối. Chỉ làm khi máy tính đã bấm Cho phép,
+            // và chỉ chuyển các trường cần thiết, không chuyển nguyên văn tin nhận được.
+            "offer" -> {
+                val room = myRoom ?: return@with true
+                if (room.desktop !== self) return@with true
+                if (room.session.state != SessionStore.State.CONNECTED) return@with true
+                val sdp = m.str("sdp") ?: return@with true
+                room.phone?.sendMsg(msg("offer", "sdp" to sdp))
+            }
 
-                    // Nối lại phòng sau khi tạm vắng, bằng mã tiếp tục được cấp lúc bấm Cho phép
-                    "resume" -> {
-                        if (myRoom != null || joinedRoom != null) continue
-                        val role = when (m.str("role")) {
-                            "desktop" -> SessionStore.Role.DESKTOP
-                            else -> SessionStore.Role.PHONE
-                        }
-                        when (val result = store.resume(m.str("sessionId"), role, m.str("resumeToken"), clientKey)) {
-                            is SessionStore.ResumeResult.Failed -> {
-                                sendMsg(msg("resume_rejected", "reason" to result.error.name.lowercase()))
-                                closeQuietly("resume_rejected")
-                                return@webSocket
-                            }
-                            is SessionStore.ResumeResult.Ok -> {
-                                val room = rooms[result.session.id]
-                                if (room == null) {
-                                    sendMsg(msg("resume_rejected", "reason" to "not_found"))
-                                    closeQuietly("resume_rejected")
-                                    return@webSocket
-                                }
-                                if (role == SessionStore.Role.PHONE) {
-                                    val old = room.phone
-                                    room.phone = self
-                                    joinedRoom = room
-                                    val device = (m.str("deviceInfo") ?: "Thiết bị không rõ").take(60)
-                                    sendMsg(
-                                        msg(
-                                            "resumed",
-                                            "role" to "phone",
-                                            "iceServers" to iceServers,
-                                            "resumeToken" to result.newToken,
-                                            "resumeWindowSec" to windowSec,
-                                        )
-                                    )
-                                    room.desktop?.sendMsg(msg("device_back", "device" to device))
-                                    if (old != null && old !== self) old.closeQuietly("replaced")
-                                } else {
-                                    val old = room.desktop
-                                    room.desktop = self
-                                    myRoom = room
-                                    sendMsg(
-                                        msg(
-                                            "resumed",
-                                            "role" to "desktop",
-                                            "iceServers" to iceServers,
-                                            "resumeToken" to result.newToken,
-                                            "resumeWindowSec" to windowSec,
-                                            "phonePresent" to (room.phone != null),
-                                        )
-                                    )
-                                    room.phone?.sendMsg(msg("desktop_back"))
-                                    if (old != null && old !== self) old.closeQuietly("replaced")
-                                }
-                            }
-                        }
-                    }
+            "answer" -> {
+                val room = joinedRoom ?: return@with true
+                if (room.phone !== self) return@with true
+                if (room.session.state != SessionStore.State.CONNECTED) return@with true
+                val sdp = m.str("sdp") ?: return@with true
+                room.desktop?.sendMsg(msg("answer", "sdp" to sdp))
+            }
 
-                    // Chuyển tiếp thông tin nối. Chỉ làm khi máy tính đã bấm Cho phép,
-                    // và chỉ chuyển các trường cần thiết, không chuyển nguyên văn tin nhận được.
-                    "offer" -> {
-                        val room = myRoom ?: continue
-                        if (room.desktop !== self) continue
-                        if (room.session.state != SessionStore.State.CONNECTED) continue
-                        val sdp = m.str("sdp") ?: continue
-                        room.phone?.sendMsg(msg("offer", "sdp" to sdp))
-                    }
+            "ice" -> {
+                val room = myRoom ?: joinedRoom ?: return@with true
+                if (room.session.state != SessionStore.State.CONNECTED) return@with true
+                if (myRoom != null && room.desktop !== self) return@with true
+                if (myRoom == null && room.phone !== self) return@with true
+                val candidate = m.str("candidate") ?: return@with true
+                val out = msg(
+                    "ice",
+                    "candidate" to candidate,
+                    "sdpMid" to m.str("sdpMid"),
+                    "sdpMLineIndex" to (m["sdpMLineIndex"] as? JsonPrimitive)?.intOrNull,
+                )
+                val target = if (myRoom != null) room.phone else room.desktop
+                target?.sendMsg(out)
+            }
 
-                    "answer" -> {
-                        val room = joinedRoom ?: continue
-                        if (room.phone !== self) continue
-                        if (room.session.state != SessionStore.State.CONNECTED) continue
-                        val sdp = m.str("sdp") ?: continue
-                        room.desktop?.sendMsg(msg("answer", "sdp" to sdp))
-                    }
+            // Máy tính muốn dựng lại kết nối trực tiếp: báo điện thoại tạo kết nối mới
+            "restart" -> {
+                val room = myRoom ?: return@with true
+                if (room.desktop !== self) return@with true
+                if (room.session.state != SessionStore.State.CONNECTED) return@with true
+                room.phone?.sendMsg(msg("restart"))
+            }
 
-                    "ice" -> {
-                        val room = myRoom ?: joinedRoom ?: continue
-                        if (room.session.state != SessionStore.State.CONNECTED) continue
-                        if (myRoom != null && room.desktop !== self) continue
-                        if (myRoom == null && room.phone !== self) continue
-                        val candidate = m.str("candidate") ?: continue
-                        val out = msg(
-                            "ice",
-                            "candidate" to candidate,
-                            "sdpMid" to m.str("sdpMid"),
-                            "sdpMLineIndex" to (m["sdpMLineIndex"] as? JsonPrimitive)?.intOrNull,
-                        )
-                        val target = if (myRoom != null) room.phone else room.desktop
-                        target?.sendMsg(out)
-                    }
+            // Điện thoại hỏi thăm định kỳ để biết đường truyền tới máy chủ còn sống không
+            "ping" -> sendMsg(msg("pong"))
 
-                    // Máy tính muốn dựng lại kết nối trực tiếp: báo điện thoại tạo kết nối mới
-                    "restart" -> {
-                        val room = myRoom ?: continue
-                        if (room.desktop !== self) continue
-                        if (room.session.state != SessionStore.State.CONNECTED) continue
-                        room.phone?.sendMsg(msg("restart"))
-                    }
-
-                    // Điện thoại hỏi thăm định kỳ để biết đường truyền tới máy chủ còn sống không
-                    "ping" -> sendMsg(msg("pong"))
-
-                    "bye" -> {
-                        myRoom?.let { if (it.desktop === self) dropRoom(it, "desktop_disconnect") }
+            "bye" -> {
+                myRoom?.let {
+                    if (it.controlToken == null && it.desktop === self) {
+                        dropRoom(it, "desktop_disconnect")
                         myRoom = null
                     }
-
-                    else -> {}
                 }
             }
-        } finally {
-            withContext(NonCancellable) {
-                myRoom?.let { room ->
-                    if (rooms[room.session.id] === room && room.desktop === self) {
-                        if (room.session.state == SessionStore.State.CONNECTED &&
-                            store.markAway(room.session.id, SessionStore.Role.DESKTOP)
-                        ) {
-                            room.desktop = null
-                            room.phone?.sendMsg(msg("desktop_away", "resumeWindowSec" to windowSec))
-                            scheduleAwayExpiry(room, SessionStore.Role.DESKTOP)
-                        } else {
-                            dropRoom(room, "desktop_left")
-                        }
-                    }
+
+            else -> {}
+        }
+        true
+    }
+
+    private suspend fun disconnected(connection: Connection) = with(connection) {
+        val self = connection.self
+        myRoom?.let { room ->
+            if (rooms[room.session.id] === room && room.desktop === self) {
+                if (room.session.state == SessionStore.State.CONNECTED &&
+                    store.markAway(room.session.id, SessionStore.Role.DESKTOP)
+                ) {
+                    room.desktop = null
+                    room.phone?.sendMsg(msg("desktop_away", "resumeWindowSec" to windowSec))
+                    scheduleAwayExpiry(room, SessionStore.Role.DESKTOP)
+                } else {
+                    dropRoom(room, "desktop_left")
                 }
-                joinedRoom?.let { room ->
-                    if (rooms[room.session.id] === room && room.phone === self) {
-                        if (room.session.state == SessionStore.State.CONNECTED &&
-                            store.markAway(room.session.id, SessionStore.Role.PHONE)
-                        ) {
-                            room.phone = null
-                            room.desktop?.sendMsg(msg("device_away", "resumeWindowSec" to windowSec))
-                            scheduleAwayExpiry(room, SessionStore.Role.PHONE)
-                        } else {
-                            rooms.remove(room.session.id)
-                            store.remove(room.session.id)
-                            room.desktop?.sendMsg(msg("device_left"))
-                        }
-                    }
+            }
+        }
+        joinedRoom?.let { room ->
+            if (rooms[room.session.id] === room && room.phone === self) {
+                if (room.session.state == SessionStore.State.CONNECTED &&
+                    store.markAway(room.session.id, SessionStore.Role.PHONE)
+                ) {
+                    room.phone = null
+                    room.desktop?.sendMsg(msg("device_away", "resumeWindowSec" to windowSec))
+                    scheduleAwayExpiry(room, SessionStore.Role.PHONE)
+                } else {
+                    rooms.remove(room.session.id)
+                    store.remove(room.session.id)
+                    room.desktop?.sendMsg(msg("device_left"))
                 }
             }
         }
     }
+
+    override fun close() { scope.cancel() }
 }

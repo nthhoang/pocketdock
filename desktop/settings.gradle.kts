@@ -12,3 +12,5 @@ plugins {
 
 rootProject.name = "desktop"
 include("app")
+include(":rmi-api")
+project(":rmi-api").projectDir = file("../rmi-api")

@@ -42,6 +42,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 public class PocketDockApp extends Application implements SignalingClient.Handler {
+    private final SessionCommands sessionCommands = new SessionCommands();
+    private String pendingApprovalDevice;
 
     // Địa chỉ máy chủ để app kết nối, và địa chỉ công khai để ghi vào mã QR cho điện thoại mở
     private static final String SERVER = env("POCKETDOCK_SERVER", "http://localhost:8081");
@@ -188,6 +190,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         closePeer();
         if (mouse != null) mouse.close();
         if (client != null) client.close();
+        sessionCommands.close();
         worker.execute(RtcRuntime::shutdown);
         worker.shutdown();
         try {
@@ -202,6 +205,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     private void connect() {
         cancelReconnectTimer();
+        pendingApprovalDevice = null;
         resumeMode = false;
         sessionActive = false;
         phoneAway = false;
@@ -212,7 +216,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         showOnly(false, false, false);
         countdownLabel.setText("");
         setStatus("Đang kết nối tới máy chủ " + SERVER + " ...");
-        client = new SignalingClient(this);
+        client = new SignalingClient(this, sessionCommands);
         client.connect(wsUri());
     }
 
@@ -271,6 +275,19 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                 String token = str(m, "resumeToken");
                 if (token != null) resumeToken = token;
                 if (m.has("resumeWindowSec")) resumeWindowSec = m.get("resumeWindowSec").getAsInt();
+                if (pendingApprovalDevice != null) {
+                    String device = pendingApprovalDevice;
+                    pendingApprovalDevice = null;
+                    showOnly(false, false, true);
+                    countdownLabel.setText("");
+                    setStatus("Đã kết nối với: " + device);
+                    EventLog.add("---- Phien moi: da cho phep thiet bi " + device + " ----");
+                    currentDevice = device;
+                    sessionActive = true;
+                    phoneAway = false;
+                    startPeer();
+                    startDbSession(device);
+                }
             }
             case "device_away" -> {
                 phoneAway = true;
@@ -374,16 +391,9 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         if (deviceGone) return; // điện thoại đã rời trong lúc hộp thoại đang mở
 
         if (result.isPresent() && result.get() == allow) {
+            pendingApprovalDevice = device;
+            setStatus("Đang chờ máy chủ xác nhận cho phép: " + device);
             client.send("approve");
-            showOnly(false, false, true);
-            countdownLabel.setText("");
-            setStatus("Đã kết nối với: " + device);
-            EventLog.add("---- Phien moi: da cho phep thiet bi " + device + " ----");
-            currentDevice = device;
-            sessionActive = true;
-            phoneAway = false;
-            startPeer();
-            startDbSession(device);
         } else {
             client.send("reject");
             setStatus("Đã từ chối thiết bị, đang tạo mã mới...");
@@ -404,6 +414,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     }
 
     private void connectionLost(String text) {
+        pendingApprovalDevice = null;
         if (sessionActive && resumeToken != null && sessionId != null) {
             // Đang có điện thoại: giữ nguyên kết nối trực tiếp và thử nối lại phòng
             startResume(text);
@@ -573,7 +584,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         if (!resumeMode) return;
         SignalingClient old = client;
         if (old != null) old.close();
-        client = new SignalingClient(this);
+        client = new SignalingClient(this, sessionCommands);
         client.connect(wsUri());
     }
 
