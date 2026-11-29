@@ -55,6 +55,12 @@ class SessionStore(
         return session
     }
 
+    /** Thời hạn còn lại của mã QR, dùng cùng đồng hồ với join. */
+    fun remainingTtlMillis(id: String): Long = synchronized(lock) {
+        val session = sessions[id] ?: return@synchronized 0L
+        (ttlMillis - (clock() - session.createdAt)).coerceIn(0, ttlMillis)
+    }
+
     fun join(sessionId: String?, token: String?, clientKey: String): JoinResult = synchronized(lock) {
         val now = clock()
         val recent = failures.getOrPut(clientKey) { ArrayDeque() }
@@ -76,7 +82,7 @@ class SessionStore(
             return@synchronized JoinResult.Failed(JoinError.BAD_TOKEN)
         }
 
-        if (session.state == State.WAITING && now - session.createdAt > ttlMillis) {
+        if (session.state == State.WAITING && now - session.createdAt >= ttlMillis) {
             session.state = State.EXPIRED
         }
         when (session.state) {
@@ -142,8 +148,7 @@ class SessionStore(
                 return@synchronized ResumeResult.Failed(ResumeError.BAD_TOKEN)
             }
 
-            val until = session.awayUntil[role]
-            if (until != null && now > until) {
+            if (session.awayUntil.values.any { now >= it }) {
                 return@synchronized ResumeResult.Failed(ResumeError.EXPIRED)
             }
 

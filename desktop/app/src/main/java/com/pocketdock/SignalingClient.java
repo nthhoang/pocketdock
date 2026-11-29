@@ -2,16 +2,18 @@ package com.pocketdock;
 
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.WebSocket;
+import java.time.Duration;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Kết nối WebSocket tới máy chủ, dùng WebSocket có sẵn trong Java. */
 public final class SignalingClient implements WebSocket.Listener {
-
     public interface Handler {
         void onOpen();
         void onMessage(JsonObject message);
@@ -21,27 +23,33 @@ public final class SignalingClient implements WebSocket.Listener {
 
     private final Handler handler;
     private final SessionCommands commands;
-    private final HttpClient http = HttpClient.newHttpClient();
+    private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(6)).build();
     private final StringBuilder partial = new StringBuilder();
+    private final AtomicBoolean ended = new AtomicBoolean();
+    private final Duration responseTimeout;
     private volatile WebSocket socket;
-    private volatile boolean closedByUs = false;
+    private CompletableFuture<?> handshakeTimeout;
     private CompletableFuture<Object> sendChain = CompletableFuture.completedFuture(null);
 
     public SignalingClient(Handler handler, SessionCommands commands) {
+        this(handler, commands, Duration.ofSeconds(20));
+    }
+
+    SignalingClient(Handler handler, SessionCommands commands, Duration responseTimeout) {
         this.handler = handler;
         this.commands = commands;
+        this.responseTimeout = responseTimeout;
     }
 
     public void connect(URI uri) {
+        if (ended.get()) return;
         try {
             commands.validateServer(uri);
-        } catch (IllegalArgumentException error) {
-            handler.onError(error);
-            return;
+            http.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(6)).buildAsync(uri, this)
+                    .whenComplete((ws, error) -> { if (error != null) fail(error); });
+        } catch (RuntimeException error) {
+            fail(error);
         }
-        http.newWebSocketBuilder().buildAsync(uri, this).whenComplete((ws, error) -> {
-            if (error != null && !closedByUs) handler.onError(error);
-        });
     }
 
     public void send(String type) {
@@ -51,58 +59,89 @@ public final class SignalingClient implements WebSocket.Listener {
     }
 
     public void send(JsonObject object) {
+        if (ended.get()) return;
         JsonObject copy = object.deepCopy();
-        commands.execute(() -> {
-            if (closedByUs) return;
-            try {
-                JsonObject outgoing = commands.prepare(copy);
-                if (outgoing != null && !closedByUs) sendText(outgoing.toString());
-            } catch (Exception error) {
-                if (!closedByUs) {
-                    closedByUs = true;
-                    WebSocket ws = socket;
-                    if (ws != null) ws.abort();
-                    handler.onError(error);
+        String type = copy.has("type") ? copy.get("type").getAsString() : "";
+        if (type.equals("create_session") || type.equals("resume")) beginHandshake();
+        try {
+            commands.execute(() -> {
+                if (ended.get()) return;
+                try {
+                    JsonObject outgoing = commands.prepare(copy);
+                    if (outgoing != null && !ended.get()) sendText(outgoing.toString());
+                } catch (Exception error) {
+                    fail(error);
                 }
-            }
-        });
+            });
+        } catch (RuntimeException error) {
+            fail(error);
+        }
     }
 
     private synchronized void sendText(String text) {
         WebSocket ws = socket;
-        if (ws == null) return;
-        // Mỗi lần chỉ được gửi một tin, nên xếp hàng nối đuôi nhau
-        sendChain = sendChain
-                .handle((v, e) -> (Object) null)
-                .thenCompose(v -> ws.sendText(text, true).thenApply(w -> (Object) w));
+        if (ws == null || ended.get()) return;
+        sendChain = sendChain.thenCompose(v -> ended.get()
+                ? CompletableFuture.completedFuture(null)
+                : ws.sendText(text, true).thenApply(w -> (Object) w));
+        sendChain.whenComplete((v, error) -> { if (error != null) fail(error); });
+    }
+
+    private synchronized void beginHandshake() {
+        finishHandshake();
+        if (ended.get()) return;
+        handshakeTimeout = CompletableFuture.runAsync(
+                () -> fail(new TimeoutException("May chu khong xac nhan phien trong thoi gian cho")),
+                CompletableFuture.delayedExecutor(responseTimeout.toMillis(), TimeUnit.MILLISECONDS));
+    }
+
+    private synchronized void finishHandshake() {
+        if (handshakeTimeout != null) handshakeTimeout.cancel(false);
+        handshakeTimeout = null;
+    }
+
+    private void fail(Throwable error) {
+        if (!ended.compareAndSet(false, true)) return;
+        release();
+        handler.onError(error);
+    }
+
+    private void release() {
+        finishHandshake();
+        WebSocket ws = socket;
+        if (ws != null) ws.abort();
+        http.shutdownNow();
     }
 
     public void close() {
-        closedByUs = true;
-        WebSocket ws = socket;
-        if (ws != null) ws.sendClose(WebSocket.NORMAL_CLOSURE, "bye");
+        ended.set(true);
+        release();
     }
 
-    @Override
-    public void onOpen(WebSocket webSocket) {
-        this.socket = webSocket;
-        if (closedByUs) {
+    @Override public void onOpen(WebSocket webSocket) {
+        socket = webSocket;
+        if (ended.get()) {
             webSocket.abort();
             return;
         }
+        beginHandshake();
         webSocket.request(1);
         handler.onOpen();
     }
 
-    @Override
-    public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+    @Override public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
+        if (ended.get()) return null;
         partial.append(data);
         if (last) {
             String text = partial.toString();
             partial.setLength(0);
             try {
-                if (!closedByUs) handler.onMessage(JsonParser.parseString(text).getAsJsonObject());
-            } catch (RuntimeException e) {
+                JsonObject message = JsonParser.parseString(text).getAsJsonObject();
+                String type = message.has("type") ? message.get("type").getAsString() : "";
+                if (type.equals("session_created") || type.equals("resumed")
+                        || type.equals("resume_rejected") || type.equals("control_rejected")) finishHandshake();
+                if (!ended.get()) handler.onMessage(message);
+            } catch (RuntimeException ignored) {
                 // tin nhắn hỏng thì bỏ qua
             }
         }
@@ -110,14 +149,13 @@ public final class SignalingClient implements WebSocket.Listener {
         return null;
     }
 
-    @Override
-    public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
-        if (!closedByUs) handler.onClosed(reason);
+    @Override public CompletionStage<?> onClose(WebSocket webSocket, int statusCode, String reason) {
+        if (ended.compareAndSet(false, true)) {
+            release();
+            handler.onClosed(reason);
+        }
         return null;
     }
 
-    @Override
-    public void onError(WebSocket webSocket, Throwable error) {
-        if (!closedByUs) handler.onError(error);
-    }
+    @Override public void onError(WebSocket webSocket, Throwable error) { fail(error); }
 }

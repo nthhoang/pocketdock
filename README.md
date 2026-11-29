@@ -19,7 +19,7 @@ Máy tính mở ứng dụng và hiện một mã QR. Điện thoại quét mã 
 
 ## Phạm vi
 
-Có làm: máy tính Windows 10/11; iPhone, iPad (iOS 16.4 trở lên) và điện thoại Android qua trình duyệt; cùng mạng Wi-Fi (có máy chủ TURN dự phòng); mỗi lần một điện thoại; bốn chức năng nêu trên.
+Có làm: máy tính Windows 10/11; iPhone, iPad (iOS 16.4 trở lên) và điện thoại Android qua trình duyệt; cùng mạng Wi-Fi (đã cấu hình STUN; TURN dự phòng chưa triển khai); mỗi lần một điện thoại; bốn chức năng nêu trên.
 
 Không làm: màn hình mở rộng thật, trình điều khiển ảo tự viết, macOS, Linux (Ubuntu chỉ dùng để lập trình), nhiều thiết bị cùng lúc.
 
@@ -29,7 +29,7 @@ Không làm: màn hình mở rộng thật, trình điều khiển ảo tự vi�
 
 Đã xong và đã chạy thử trên Ubuntu với iPhone: ghép nối bằng mã QR, truyền hình thử và tiếng thử, dùng webcam và micro của điện thoại, giữ phòng 90 giây để nối lại, lưu lịch sử vào cơ sở dữ liệu, màn hình kiểm tra hệ thống.
 
-Đã bổ sung Java RMI cho quản lý phiên desktop–server trên cùng máy tính, có kiểm thử tích hợp RMI/WebSocket trên Ubuntu. Phần RMI và bản đóng gói mới chưa được thử trên Windows thật.
+Đã bổ sung Java RMI cho quản lý phiên desktop–server trên cùng máy tính, có kiểm thử tích hợp RMI/WebSocket trên Ubuntu. Workflow GitHub Actions đã build, chạy test và kiểm tra RMI bằng runtime đóng gói trên Windows; vẫn chưa thử toàn bộ chức năng trên máy Windows sử dụng thực tế.
 
 Đã viết xong nhưng **chưa thử trên máy Windows thật** (chờ đợt mượn máy W2): chụp màn hình thật, điều khiển chuột bằng chạm, lấy âm thanh của máy tính, đưa tiếng micro vào VB-Cable. Trên Ubuntu các phần này tự tắt và dùng hình thử, tiếng bíp để vẫn chạy được.
 
@@ -87,7 +87,7 @@ Nếu đổi cổng RMI, đặt biến môi trường tương ứng cho cả hai
 
 Quét mã QR bằng điện thoại cùng mạng Wi-Fi, rồi chọn "Cho phép" trên máy tính. Địa chỉ trycloudflare.com đổi sau mỗi lần chạy. Sau khi sửa mã máy chủ phải khởi động lại máy chủ và quét mã QR mới.
 
-Chạy kiểm thử: `cd server && ./gradlew test` và `cd desktop && ./gradlew test`.
+Chạy kiểm thử: `cd server && ./gradlew test` và `cd desktop && ./gradlew test`. Kiểm thử JavaScript cần Node.js 22 trở lên: `node --test tests/web-signaling.test.cjs` từ thư mục gốc. Bộ kiểm thử có các trường hợp mã QR hết hạn, gắn phiên RMI muộn, nối lại khi một bên đã quá hạn, lỗi gửi WebSocket và callback từ kết nối cũ.
 
 ## Kiểm tra máy có đủ điều kiện chạy không
 
@@ -134,7 +134,7 @@ GitHub Actions dựng bản chạy cho Windows ở mỗi lần đẩy mã lên (
 
 ## Bảo mật khi ghép nối
 
-- Mã phòng 72 bit và mã xác thực 128 bit, mã chỉ dùng một lần và hết hạn sau 2 phút.
+- Mã phòng 72 bit và mã xác thực 128 bit, mã chỉ dùng một lần và hết hiệu lực ngay khi đủ 2 phút; quét mã quá hạn vẫn kích hoạt thông báo làm mới QR cho desktop.
 - Nhập sai quá 5 lần trong 1 phút thì bên đó bị khóa tạm thời.
 - Điện thoại chỉ được nối khi người dùng trên máy tính bấm "Cho phép".
 - Điện thoại bị rớt mạng trong 90 giây thì nối lại được bằng mã tiếp tục dùng một lần mà không phải hỏi lại. Quá 90 giây phải quét mã QR mới.

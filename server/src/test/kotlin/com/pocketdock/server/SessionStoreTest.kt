@@ -20,6 +20,14 @@ class SessionStoreTest {
     private fun errorOf(result: JoinResult): JoinError = (result as JoinResult.Failed).error
 
     @Test
+    fun qrAtDeadlineIsExpired() {
+        val store = newStore()
+        val session = store.create()
+        now += 120_000
+        assertEquals(JoinError.EXPIRED, errorOf(store.join(session.id, session.token, "A")))
+    }
+
+    @Test
     fun validTokenJoins() {
         val store = newStore()
         val session = store.create()

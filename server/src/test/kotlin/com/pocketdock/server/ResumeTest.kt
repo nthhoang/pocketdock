@@ -33,6 +33,26 @@ class ResumeTest {
     private fun errorOf(result: ResumeResult): ResumeError = (result as ResumeResult.Failed).error
 
     @Test
+    fun resumeAtDeadlineIsExpired() {
+        val store = newStore()
+        val session = connected(store)
+        val token = store.resumeToken(session.id, Role.PHONE)!!
+        store.markAway(session.id, Role.PHONE)
+        now += 90_000
+        assertEquals(ResumeError.EXPIRED, errorOf(store.resume(session.id, Role.PHONE, token, "B")))
+    }
+
+    @Test
+    fun cannotResumeWhenOtherPeerHasAlreadyTimedOut() {
+        val store = newStore()
+        val session = connected(store)
+        val token = store.resumeToken(session.id, Role.PHONE)!!
+        store.markAway(session.id, Role.DESKTOP)
+        now += 90_001
+        assertEquals(ResumeError.EXPIRED, errorOf(store.resume(session.id, Role.PHONE, token, "B")))
+    }
+
+    @Test
     fun approveCapMaChoCaHaiBen() {
         val store = newStore()
         val session = connected(store)

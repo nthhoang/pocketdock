@@ -44,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 public class PocketDockApp extends Application implements SignalingClient.Handler {
     private final SessionCommands sessionCommands = new SessionCommands();
     private String pendingApprovalDevice;
+    private long signalingGeneration;
 
     // Địa chỉ máy chủ để app kết nối, và địa chỉ công khai để ghi vào mã QR cho điện thoại mở
     private static final String SERVER = env("POCKETDOCK_SERVER", "http://localhost:8081");
@@ -185,6 +186,10 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     @Override
     public void stop() {
+        signalingGeneration++;
+        cancelReconnectTimer();
+        stopCountdown();
+        if (peerCheck != null) peerCheck.stop();
         if (ticker != null) ticker.stop();
         endReason = "app_closed";
         closePeer();
@@ -216,8 +221,14 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         showOnly(false, false, false);
         countdownLabel.setText("");
         setStatus("Đang kết nối tới máy chủ " + SERVER + " ...");
-        client = new SignalingClient(this, sessionCommands);
+        client = newSignalingClient();
         client.connect(wsUri());
+    }
+
+    private SignalingClient newSignalingClient() {
+        long generation = ++signalingGeneration;
+        return new SignalingClient(new SignalingEvents(this,
+                () -> generation == signalingGeneration, Platform::runLater), sessionCommands);
     }
 
     private static URI wsUri() {
@@ -242,17 +253,17 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     @Override
     public void onMessage(JsonObject message) {
         String type = message.has("type") ? message.get("type").getAsString() : "";
-        Platform.runLater(() -> handle(type, message));
+        handle(type, message);
     }
 
     @Override
     public void onClosed(String reason) {
-        Platform.runLater(() -> connectionLost("Máy chủ đã đóng kết nối."));
+        connectionLost("Máy chủ đã đóng kết nối.");
     }
 
     @Override
     public void onError(Throwable error) {
-        Platform.runLater(() -> connectionLost("Không kết nối được máy chủ: " + rootMessage(error)));
+        connectionLost("Không kết nối được máy chủ: " + rootMessage(error));
     }
 
     // ---------- xử lý tin nhắn (chạy trên luồng giao diện) ----------
@@ -584,7 +595,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         if (!resumeMode) return;
         SignalingClient old = client;
         if (old != null) old.close();
-        client = new SignalingClient(this, sessionCommands);
+        client = newSignalingClient();
         client.connect(wsUri());
     }
 

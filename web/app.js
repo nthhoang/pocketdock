@@ -554,39 +554,40 @@
     too_many_attempts: 'Thử sai quá nhiều lần. Hãy đợi một phút rồi quét lại mã QR.',
   };
 
-  // Xử lý lần lượt từng tin nhắn, để tin sau không chạy trước khi tin trước xong
-  let chain = Promise.resolve();
-
   let attemptTimer = null;
   let lastWsRx = 0;
 
+  function discardSocket(socket) {
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onclose = null;
+    if (ws === socket) ws = null;
+    try { socket.close(); } catch (e) { /* bỏ qua */ }
+  }
+
+  function waitForSocketReply(socket, timeoutMs, reason) {
+    clearTimeout(attemptTimer);
+    const remaining = reconnecting ? Math.max(0, reconnectDeadline - Date.now()) : timeoutMs;
+    attemptTimer = setTimeout(() => {
+      if (socket !== ws) return;
+      log(reason);
+      discardSocket(socket);
+      onSocketClosed();
+    }, Math.min(timeoutMs, remaining));
+  }
+
   function connectWs(resuming) {
     clearTimeout(attemptTimer);
-    if (ws) {
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onclose = null;
-      try { ws.close(); } catch (e) { /* bỏ qua */ }
-    }
+    if (ws) discardSocket(ws);
     const socket = new WebSocket(proto + '//' + location.host + '/ws');
     ws = socket;
-
-    // Khi nối lại mà trình duyệt cứ treo ở trạng thái "đang nối" (mạng vừa bật lại), bỏ và thử lại
-    if (resuming) {
-      attemptTimer = setTimeout(() => {
-        if (socket !== ws || socket.readyState === WebSocket.OPEN) return;
-        log('Nối máy chủ quá lâu, thử lại');
-        socket.onopen = null;
-        socket.onmessage = null;
-        socket.onclose = null;
-        try { socket.close(); } catch (e) { /* bỏ qua */ }
-        onSocketClosed();
-      }, 6000);
-    }
+    // Tuần tự trong từng kết nối; kết nối mới không phải chờ tác vụ cũ đã treo.
+    let chain = Promise.resolve();
+    waitForSocketReply(socket, 6000, 'Nối máy chủ quá lâu');
 
     socket.onopen = () => {
       if (socket !== ws) return;
-      clearTimeout(attemptTimer);
+      waitForSocketReply(socket, 10000, 'Máy chủ không xác nhận ghép nối, thử lại');
       lastWsRx = Date.now();
       if (resuming) {
         sendSignal({ type: 'resume', role: 'phone', sessionId, resumeToken, deviceInfo: deviceLabel() });
@@ -601,14 +602,18 @@
       let m;
       try { m = JSON.parse(event.data); } catch (e) { return; }
       if (m.type === 'pong') return;
+      if (['waiting_approval', 'joined', 'resumed', 'join_rejected', 'resume_rejected', 'rejected', 'bye'].includes(m.type)) {
+        clearTimeout(attemptTimer);
+      }
       chain = chain
-        .then(() => handle(m))
+        .then(() => { if (socket === ws) return handle(m); })
         .catch((err) => log('Lỗi: ' + (err && err.message ? err.message : err)));
     };
 
     socket.onclose = () => {
       if (socket !== ws) return;
       clearTimeout(attemptTimer);
+      ws = null;
       onSocketClosed();
     };
   }
@@ -639,9 +644,11 @@
 
   function scheduleReconnect(delayMs) {
     clearTimeout(reconnectTimer);
-    const left = Math.round((reconnectDeadline - Date.now()) / 1000);
-    if (left <= 0) {
+    const remaining = reconnectDeadline - Date.now();
+    const left = Math.ceil(remaining / 1000);
+    if (remaining <= 0) {
       stopReconnect();
+      if (ws) discardSocket(ws);
       approved = false;
       resumeToken = null;
       closePeer();
@@ -650,11 +657,15 @@
     }
     show('waiting', 'Mất kết nối máy chủ, đang nối lại...',
       'Còn khoảng ' + left + ' giây để nối lại mà không cần quét lại mã QR.');
-    reconnectTimer = setTimeout(() => connectWs(true), delayMs);
+    reconnectTimer = setTimeout(() => {
+      if (Date.now() >= reconnectDeadline) scheduleReconnect(0);
+      else connectWs(true);
+    }, Math.min(delayMs, remaining));
   }
 
   function stopReconnect() {
     reconnecting = false;
+    clearTimeout(attemptTimer);
     clearTimeout(reconnectTimer);
     reconnectTimer = null;
   }
@@ -663,12 +674,7 @@
   // nên điện thoại tự hỏi thăm máy chủ định kỳ và coi như mất kết nối nếu không có trả lời.
   function onSocketDead(why) {
     if (!approved || !resumeToken || reconnecting) return;
-    if (ws) {
-      ws.onopen = null;
-      ws.onmessage = null;
-      ws.onclose = null;
-      try { ws.close(); } catch (e) { /* bỏ qua */ }
-    }
+    if (ws) discardSocket(ws);
     startReconnect(why);
   }
 

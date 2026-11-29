@@ -134,7 +134,8 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
             delay(store.ttlMillis)
             mutex.withLock {
                 if (rooms[room.session.id] !== room) return@withLock
-                if (store.expireIfWaiting(room.session.id)) {
+                // join có thể đã đánh dấu EXPIRED trước khi tác vụ đếm giờ lấy được khóa.
+                if (store.expireIfWaiting(room.session.id) || room.session.state == SessionStore.State.EXPIRED) {
                     if (room.desktop == null) dropRoom(room, "expired")
                     else room.desktop?.sendMsg(msg("session_expired"))
                 }
@@ -234,14 +235,15 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
             "attach_session" -> {
                 if (joinedRoom != null || myRoom?.let { rooms[it.session.id] === it } == true) return@with true
                 val room = authenticatedRoom(m.str("sessionId"), m.str("controlToken"))
-                if (room == null || room.desktop != null || room.session.state != SessionStore.State.WAITING) {
+                val remaining = room?.let { store.remainingTtlMillis(it.session.id) } ?: 0
+                if (room == null || room.desktop != null || room.session.state != SessionStore.State.WAITING || remaining <= 0) {
                     sendMsg(msg("control_rejected"))
                     return@with false
                 }
                 room.desktop = self
                 myRoom = room
                 sendMsg(msg("session_created", "sessionId" to room.session.id,
-                    "token" to room.session.token, "expiresInSec" to store.ttlMillis / 1000,
+                    "token" to room.session.token, "expiresInSec" to (remaining + 999) / 1000,
                     "iceServers" to iceServers))
             }
 

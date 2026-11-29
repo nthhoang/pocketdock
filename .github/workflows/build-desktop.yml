@@ -6,6 +6,7 @@ on:
       - 'server/**'
       - 'rmi-api/**'
       - 'web/**'
+      - 'tests/**'
       - '.github/workflows/build-desktop.yml'
   workflow_dispatch:
 
@@ -25,6 +26,13 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Kiểm thử ghép nối và nối lại trên trình duyệt
+        run: node --test ../tests/web-signaling.test.cjs
 
       - name: Build chương trình phụ lấy âm thanh (C#)
         run: |

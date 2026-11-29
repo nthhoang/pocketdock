@@ -16,7 +16,7 @@ Giao diện `com.pocketdock.rmi.SessionControl` nằm trong `rmi-api/`, được
 
 Mọi lời gọi ngoài tạo phiên đều kiểm tra quyền quản lý; phiên đã bị xóa hoặc mã sai gây `SecurityException`. `controlToken` khác mã ghép nối trong QR và mã tiếp tục; chỉ desktop giữ nó, không ghi vào nhật ký. Mã này sống qua các lần nối lại WebSocket nhưng không sống qua lần khởi động lại desktop/server.
 
-Sau khi tạo phiên qua RMI, desktop gửi `attach_session` qua WebSocket với `sessionId` và `controlToken`. Máy chủ kiểm tra quyền, gắn socket vào phiên rồi trả `session_created` với mã ghép nối cho QR. Chỉ sau đó desktop mới hiện QR. Các lời gọi RMI và xử lý WebSocket dùng chung bộ điều phối để tránh thay đổi trạng thái đồng thời. Phiên chưa được gắn socket sẽ được xóa khi hết hạn QR.
+Sau khi tạo phiên qua RMI, desktop gửi `attach_session` qua WebSocket với `sessionId` và `controlToken`. Máy chủ kiểm tra quyền, gắn socket vào phiên rồi trả `session_created` với mã ghép nối cho QR. Chỉ sau đó desktop mới hiện QR; thời hạn trong `session_created` là thời gian còn lại tính từ lúc tạo phiên RMI, làm tròn lên đến giây. Phiên hết hạn không thể gắn socket, kể cả khi tác vụ đếm giờ chưa chạy. Các lời gọi RMI và xử lý WebSocket dùng chung bộ điều phối để tránh thay đổi trạng thái đồng thời. Phiên chưa được gắn socket sẽ được xóa khi hết hạn QR.
 
 Luồng cũ qua `create_session`, `approve`, `reject`, `bye` vẫn có cho desktop đặt `POCKETDOCK_SESSION_TRANSPORT=websocket`. Các lệnh WebSocket `approve`, `reject`, `bye` không quản lý được phiên đã tạo bằng RMI. Không có cơ chế tự hạ sang luồng cũ khi RMI lỗi.
 
@@ -43,7 +43,7 @@ Luồng cũ qua `create_session`, `approve`, `reject`, `bye` vẫn có cho deskt
 
 ## Giữ phòng và nối lại
 
-Khi một bên mất kết nối tới máy chủ, máy chủ giữ phòng "tạm vắng" 90 giây. Bên đó nối lại bằng mã tiếp tục (128 bit, dùng một lần, mỗi lần nối lại thành công thì được cấp mã mới) mà không cần quét lại mã QR và không hỏi "Cho phép" lần nữa.
+Khi một bên mất kết nối tới máy chủ, máy chủ giữ phòng "tạm vắng" 90 giây. Khi bất kỳ bên nào đã vắng đủ 90 giây, yêu cầu nối lại bị từ chối ngay; không chờ tác vụ dọn phòng chạy. Bên đó nối lại bằng mã tiếp tục (128 bit, dùng một lần, mỗi lần nối lại thành công thì được cấp mã mới) mà không cần quét lại mã QR và không hỏi "Cho phép" lần nữa.
 
 | Tin | Hướng | Ý nghĩa |
 |---|---|---|
@@ -55,6 +55,10 @@ Khi một bên mất kết nối tới máy chủ, máy chủ giữ phòng "tạ
 | `device_back` / `desktop_back` | máy chủ gửi | Bên kia đã quay lại |
 | `restart` | máy tính gửi | Yêu cầu điện thoại dựng lại kết nối trực tiếp |
 | `ping` / `pong` | điện thoại hỏi máy chủ | Kiểm tra đường truyền còn sống không |
+
+Desktop giới hạn thời gian mở WebSocket ở 6 giây và chờ xác nhận tạo/nối lại phiên ở 20 giây. Hết thời gian hoặc gửi tin thất bại thì đóng kết nối đó và chuyển sang luồng thử lại. Mỗi kết nối chỉ phát một sự kiện kết thúc; callback đã xếp hàng của kết nối cũ không được cập nhật giao diện của kết nối mới.
+
+Điện thoại chờ tối đa 6 giây để mở WebSocket và 10 giây để nhận trả lời ghép nối/nối lại. Khi nhận `waiting_approval`, thời hạn mạng được hủy để người dùng có thể đọc hộp thoại trên desktop. Các lần thử nối lại luôn bị giới hạn bởi thời điểm hết hạn giữ phòng ban đầu; tin nhắn của socket đã đóng không thể kích hoạt lại phiên.
 
 ## Kênh điều khiển trực tiếp
 

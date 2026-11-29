@@ -153,6 +153,65 @@ class RmiSignalingTest {
         phone.receive("bye")
     }
 
+    @Test
+    fun rejectedExpiredJoinStillNotifiesDesktopToRefreshQr() {
+        val clock = java.util.concurrent.atomic.AtomicLong()
+        withStore(SessionStore(clock = clock::get, ttlMillis = 1_500)) { _, port ->
+            Ws(port).use { desktop ->
+                desktop.send("create_session")
+                val created = desktop.receive("session_created")
+                clock.set(1_500)
+                Ws(port).use { phone ->
+                    phone.send("join", "sessionId" to created.text("sessionId"), "token" to created.text("token"))
+                    assertEquals("expired", phone.receive("join_rejected").text("reason"))
+                    desktop.receive("session_expired")
+                }
+            }
+        }
+    }
+
+    @Test
+    fun delayedAttachReportsRemainingQrLifetime() {
+        val clock = java.util.concurrent.atomic.AtomicLong()
+        withStore(SessionStore(clock = clock::get)) { local, port ->
+            val ticket = kotlinx.coroutines.runBlocking { local.createManaged() }
+            clock.set(119_000)
+            Ws(port).use { desktop ->
+                desktop.send("attach_session", "sessionId" to ticket.sessionId(), "controlToken" to ticket.controlToken())
+                assertEquals(1, desktop.receive("session_created")["expiresInSec"]!!.jsonPrimitive.int)
+            }
+        }
+    }
+
+    @Test
+    fun expiredTicketCannotAttachEvenBeforeExpiryJobRuns() {
+        val clock = java.util.concurrent.atomic.AtomicLong()
+        withStore(SessionStore(clock = clock::get)) { local, port ->
+            val ticket = kotlinx.coroutines.runBlocking { local.createManaged() }
+            clock.set(120_000)
+            Ws(port).use { desktop ->
+                desktop.send("attach_session", "sessionId" to ticket.sessionId(), "controlToken" to ticket.controlToken())
+                desktop.receive("control_rejected")
+            }
+        }
+    }
+
+    private fun withStore(store: SessionStore, block: (SessionCoordinator, Int) -> Unit) {
+        val local = SessionCoordinator(store, JsonArray(emptyList()))
+        val port = freePort()
+        val http = embeddedServer(Netty, port = port, host = "127.0.0.1") {
+            install(WebSockets)
+            routing { local.install(this) }
+        }
+        try {
+            http.start(wait = false)
+            block(local, port)
+        } finally {
+            http.stop(0, 1_000)
+            local.close()
+        }
+    }
+
     private class Ws(port: Int) : WebSocket.Listener, AutoCloseable {
         private val messages = LinkedBlockingQueue<JsonObject>()
         private val partial = StringBuilder()
