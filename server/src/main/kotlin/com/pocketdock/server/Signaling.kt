@@ -17,6 +17,9 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
@@ -40,6 +43,14 @@ private val json = Json { ignoreUnknownKeys = true }
 
 private class Room(val session: SessionStore.Session, val controlToken: String? = null) {
     var callback: CallbackDelivery? = null
+    var waitingExpiry: Job? = null
+    val awayExpiries = java.util.EnumMap<SessionStore.Role, Job>(SessionStore.Role::class.java)
+    fun cancelTimers() {
+        waitingExpiry?.cancel()
+        waitingExpiry = null
+        awayExpiries.values.forEach { it.cancel() }
+        awayExpiries.clear()
+    }
     // Một bên đang tạm vắng thì trường tương ứng là null
     @Volatile
     var desktop: WebSocketSession? = null
@@ -108,6 +119,25 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
     private val windowSec = store.resumeWindowMillis / 1000
     // Việc đếm giờ giữ phòng phải sống lâu hơn kết nối WebSocket của bên vừa rời
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Volatile private var closed = false
+
+    init {
+        scope.launch {
+            while (isActive) { delay(30_000); store.pruneFailures() }
+        }
+    }
+
+    internal fun backgroundTaskCount(): Int = scope.coroutineContext[Job]!!.children.count { it.isActive }
+
+    private fun forgetRoom(room: Room) {
+        rooms.remove(room.session.id, room)
+        store.remove(room.session.id)
+        room.cancelTimers()
+        room.callback?.events?.close()
+        room.callback = null
+        room.desktop = null
+        room.phone = null
+    }
 
     // Network calls never run under the session mutex. One queue preserves each desktop's event order.
     private fun emit(room: Room, event: CallbackEvent) {
@@ -155,12 +185,11 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
     }
 
     private suspend fun dropRoom(room: Room, reason: String) {
+        val phone = room.phone
         room.session.state = SessionStore.State.EXPIRED
         emit(room, CallbackEvent(state = "ENDED"))
-        room.callback?.events?.close()
-        rooms.remove(room.session.id)
-        store.remove(room.session.id)
-        room.phone?.let {
+        forgetRoom(room)
+        phone?.let {
             it.sendMsg(msg("bye", "reason" to reason))
             it.closeQuietly(reason)
         }
@@ -168,19 +197,22 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
 
     // Hết thời gian giữ phòng mà bên vắng mặt chưa quay lại thì xóa phòng và báo bên còn lại
     private fun scheduleAwayExpiry(room: Room, role: SessionStore.Role) {
-        scope.launch {
+        room.awayExpiries.remove(role)?.cancel()
+        room.awayExpiries[role] = scope.launch {
             delay(store.resumeWindowMillis + 1_000)
             mutex.withLock {
                 if (rooms[room.session.id] !== room) return@withLock
                 if (!store.expireAway(room.session.id, role)) return@withLock
+                room.awayExpiries.remove(role)
+                val desktop = room.desktop
+                val phone = room.phone
                 room.session.state = SessionStore.State.EXPIRED
                 emit(room, CallbackEvent(state = "EXPIRED"))
-                room.callback?.events?.close()
-                rooms.remove(room.session.id)
+                forgetRoom(room)
                 if (role == SessionStore.Role.PHONE) {
-                    room.desktop?.sendMsg(msg("device_left"))
+                    desktop?.sendMsg(msg("device_left"))
                 } else {
-                    room.phone?.let {
+                    phone?.let {
                         it.sendMsg(msg("bye", "reason" to "desktop_timeout"))
                         it.closeQuietly("desktop_timeout")
                     }
@@ -190,10 +222,12 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
     }
 
     private fun scheduleWaitingExpiry(room: Room) {
-        scope.launch {
+        room.waitingExpiry?.cancel()
+        room.waitingExpiry = scope.launch {
             delay(store.ttlMillis)
             mutex.withLock {
                 if (rooms[room.session.id] !== room) return@withLock
+                room.waitingExpiry = null
                 // join có thể đã đánh dấu EXPIRED trước khi tác vụ đếm giờ lấy được khóa.
                 if (store.expireIfWaiting(room.session.id) || room.session.state == SessionStore.State.EXPIRED) {
                     emit(room, CallbackEvent(state = "EXPIRED"))
@@ -211,6 +245,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
     }
 
     suspend fun createManaged(): SessionTicket = mutex.withLock {
+        check(!closed) { "Session coordinator is closed" }
         val session = store.create()
         val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val controlToken = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
@@ -234,6 +269,8 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
 
     private suspend fun approveRoom(room: Room): Boolean {
         if (room.desktop == null || room.phone == null || !store.approve(room.session.id)) return false
+        room.waitingExpiry?.cancel()
+        room.waitingExpiry = null
         room.phone?.sendMsg(msg("joined", "iceServers" to iceServers,
             "resumeToken" to store.resumeToken(room.session.id, SessionStore.Role.PHONE),
             "resumeWindowSec" to windowSec))
@@ -245,11 +282,11 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
     }
 
     private suspend fun rejectRoom(room: Room) {
+        val phone = room.phone
         emit(room, CallbackEvent(state = "REJECTED"))
-        room.callback?.events?.close()
-        rooms.remove(room.session.id)
         store.reject(room.session.id)
-        room.phone?.let { it.sendMsg(msg("rejected")); it.closeQuietly("rejected") }
+        forgetRoom(room)
+        phone?.let { it.sendMsg(msg("rejected")); it.closeQuietly("rejected") }
     }
 
     fun install(route: Route) {
@@ -329,6 +366,8 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                     return@with false
                 }
                 room.phone = self
+                room.waitingExpiry?.cancel()
+                room.waitingExpiry = null
                 joinedRoom = room
                 val device = (m.str("deviceInfo") ?: "Thiết bị không rõ").take(60)
                 sendMsg(msg("waiting_approval"))
@@ -374,6 +413,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                             closeQuietly("resume_rejected")
                             return@with false
                         }
+                        room.awayExpiries.remove(role)?.cancel()
                         if (role == SessionStore.Role.PHONE) {
                             val old = room.phone
                             room.phone = self
@@ -498,15 +538,22 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                     room.desktop?.sendMsg(msg("device_away", "resumeWindowSec" to windowSec))
                     scheduleAwayExpiry(room, SessionStore.Role.PHONE)
                 } else {
+                    val desktop = room.desktop
                     emit(room, CallbackEvent(state = "ENDED"))
-                    room.callback?.events?.close()
-                    rooms.remove(room.session.id)
-                    store.remove(room.session.id)
-                    room.desktop?.sendMsg(msg("device_left"))
+                    forgetRoom(room)
+                    desktop?.sendMsg(msg("device_left"))
                 }
             }
         }
     }
 
-    override fun close() { scope.cancel() }
+    override fun close() {
+        scope.cancel()
+        runBlocking {
+            mutex.withLock {
+                closed = true
+                rooms.values.toList().forEach { room -> room.callback?.discard(); forgetRoom(room) }
+            }
+        }
+    }
 }

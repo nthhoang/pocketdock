@@ -215,6 +215,18 @@ Mặc định `PocketDock.exe` và `Chay-PocketDock.bat` mở màn hình nhập 
 
 Chi tiết tin nhắn xem [docs/giao-thuc.md](docs/giao-thuc.md).
 
+## Bộ nhớ và tiến trình
+
+`chay-server.sh` build bằng Gradle tạm thời (`--no-daemon`), giới hạn hai worker và chạy compiler Kotlin trong cùng JVM build. Sau khi build kết thúc, phần chạy server chỉ cần một JVM và một tiến trình cloudflared. Các JVM do IDE hoặc những lần build cũ tạo ra có vòng đời riêng; không tính toàn bộ tiến trình tên `java` thành RAM của server PocketDock.
+
+Mặc định heap server tối đa 256 MiB, bộ đệm direct Java tối đa 64 MiB; server dùng nhóm luồng Netty nhỏ cho phạm vi một điện thoại. Bản desktop có heap tối đa 384 MiB và direct memory tối đa 128 MiB. Đây không phải giới hạn tổng RSS của tiến trình: thư viện native WebRTC, codec, JavaFX và vùng nhớ khác vẫn nằm ngoài heap Java.
+
+Khi đóng phiên, server hủy timer QR/nối lại, bỏ tham chiếu WebSocket và callback; thông tin giới hạn thử sai được dọn định kỳ và giới hạn tối đa 4096 địa chỉ. Desktop dispose các wrapper RTP của webrtc-java, dùng API tạo offer ngầm để tránh giữ bản SDP native qua callback `createOffer` ở phiên bản 0.20.0, và thu hồi hai bộ đệm video khi ngắt kết nối. Các test có kiểm tra tạo/đóng nhiều phiên, nối lại lặp lại và giải phóng tài nguyên WebRTC native.
+
+Nút **Xuất báo cáo lỗi** bổ sung PID, heap dùng/đã cấp phát/tối đa, non-heap và số luồng. Đối chiếu thông tin này với RAM tiến trình trong Task Manager để phân biệt Java heap với native/GPU. RAM có thể giữ một mức cao sau khi dùng camera do JVM/allocator tái sử dụng vùng nhớ; cần theo dõi nhiều chu kỳ để phát hiện xu hướng tăng liên tục. Không dùng `System.gc()` định kỳ trong ứng dụng.
+
+Phép đo kiểm tra trên Linux: sau 6.000 vòng tạo/đóng phiên RMI, RSS server khoảng 143–183 MiB, hai đợt cuối gần như giữ nguyên; histogram sau GC không còn đối tượng phòng/phiên đã đóng. Với 1.000 vòng tạo/đóng PeerSession native, RSS cuối bài đo giảm từ khoảng 168 MiB trước sửa xuống 79 MiB sau sửa; heap Java khoảng 2 MiB và 7 luồng. Bài đo PeerSession chỉ kiểm tra vòng đời, tạo offer và giải phóng, không truyền video thực tế; không dùng các con số này làm cam kết RAM trên Windows hoặc khi bật codec/camera/GPU. GC chỉ được gọi trong chương trình đo riêng để so sánh đối tượng còn sống.
+
 ## Hạn chế đã biết
 
 - Khóa màn hình hoặc chuyển trình duyệt sang nền lâu trên iPhone có thể làm mất kết nối, vì trình duyệt bị hệ điều hành tạm dừng. Hiện giữ phòng 90 giây để nối lại khi trang còn sống.

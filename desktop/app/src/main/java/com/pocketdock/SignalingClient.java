@@ -133,6 +133,10 @@ public final class SignalingClient implements WebSocket.Listener {
 
     @Override public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
         if (ended.get()) return null;
+        if (data.length() > 65536 - partial.length()) {
+            fail(new IllegalArgumentException("Tin nhan may chu vuot qua 64 KB"));
+            return null;
+        }
         partial.append(data);
         if (last) {
             String text = partial.toString();

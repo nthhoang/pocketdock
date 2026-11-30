@@ -11,5 +11,7 @@ if [[ -z "${POCKETDOCK_PUBLIC_URL:-}" ]] && ! command -v "${POCKETDOCK_CLOUDFLAR
 fi
 cd "$TASK_ROOT/server"
 echo 'Đang chuẩn bị PocketDock server (lần sau dùng lại kết quả build)...'
-./gradlew --console=plain installDist
+./gradlew --no-daemon --max-workers=2 --console=plain \
+    -Pkotlin.compiler.execution.strategy=in-process \
+    -Dorg.gradle.jvmargs="-Xmx512m -Dfile.encoding=UTF-8" installDist
 exec build/install/pocketdock-server/bin/pocketdock-server --lan

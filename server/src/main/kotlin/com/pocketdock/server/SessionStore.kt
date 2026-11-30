@@ -11,6 +11,7 @@ class SessionStore(
     private val maxFailures: Int = 5,
     private val failureWindowMillis: Long = 60_000,
     val resumeWindowMillis: Long = 90_000,
+    private val maxFailureClients: Int = 4096,
 ) {
     enum class State { WAITING, PENDING_APPROVAL, CONNECTED, EXPIRED, REJECTED }
     enum class JoinError { NOT_FOUND, BAD_TOKEN, EXPIRED, ALREADY_USED, TOO_MANY_ATTEMPTS }
@@ -39,8 +40,38 @@ class SessionStore(
 
     private val random = SecureRandom()
     private val sessions = ConcurrentHashMap<String, Session>()
-    private val failures = HashMap<String, ArrayDeque<Long>>()
+    private val failures = LinkedHashMap<String, ArrayDeque<Long>>()
     private val lock = Any()
+    private var nextFailureCleanup = 0L
+
+    private fun pruneFailures(now: Long) {
+        val iterator = failures.values.iterator()
+        while (iterator.hasNext()) {
+            val recent = iterator.next()
+            while (recent.isNotEmpty() && now - recent.first() > failureWindowMillis) recent.removeFirst()
+            if (recent.isEmpty()) iterator.remove()
+        }
+        nextFailureCleanup = now + failureWindowMillis
+    }
+
+    fun pruneFailures() = synchronized(lock) { pruneFailures(clock()) }
+    internal fun failureClientCount(): Int = synchronized(lock) { failures.size }
+
+    private fun isRateLimited(key: String, now: Long): Boolean {
+        if (now >= nextFailureCleanup) pruneFailures(now)
+        val recent = failures[key] ?: return false
+        while (recent.isNotEmpty() && now - recent.first() > failureWindowMillis) recent.removeFirst()
+        if (recent.isEmpty()) failures.remove(key)
+        return recent.size >= maxFailures
+    }
+
+    private fun recordFailure(key: String, now: Long) {
+        if (key !in failures && failures.size >= maxFailureClients) {
+            val iterator = failures.keys.iterator()
+            if (iterator.hasNext()) { iterator.next(); iterator.remove() }
+        }
+        failures.getOrPut(key) { ArrayDeque() }.addLast(now)
+    }
 
     private fun randomText(bytes: Int): String {
         val buf = ByteArray(bytes)
@@ -63,22 +94,20 @@ class SessionStore(
 
     fun join(sessionId: String?, token: String?, clientKey: String): JoinResult = synchronized(lock) {
         val now = clock()
-        val recent = failures.getOrPut(clientKey) { ArrayDeque() }
-        while (recent.isNotEmpty() && now - recent.first() > failureWindowMillis) recent.removeFirst()
-        if (recent.size >= maxFailures) {
+        if (isRateLimited(clientKey, now)) {
             return@synchronized JoinResult.Failed(JoinError.TOO_MANY_ATTEMPTS)
         }
 
         val session = sessionId?.let { sessions[it] }
         if (session == null) {
-            recent.addLast(now)
+            recordFailure(clientKey, now)
             return@synchronized JoinResult.Failed(JoinError.NOT_FOUND)
         }
 
         val tokenOk = token != null &&
             MessageDigest.isEqual(token.toByteArray(), session.token.toByteArray())
         if (!tokenOk) {
-            recent.addLast(now)
+            recordFailure(clientKey, now)
             return@synchronized JoinResult.Failed(JoinError.BAD_TOKEN)
         }
 
@@ -128,15 +157,13 @@ class SessionStore(
     fun resume(sessionId: String?, role: Role, token: String?, clientKey: String): ResumeResult =
         synchronized(lock) {
             val now = clock()
-            val recent = failures.getOrPut(clientKey) { ArrayDeque() }
-            while (recent.isNotEmpty() && now - recent.first() > failureWindowMillis) recent.removeFirst()
-            if (recent.size >= maxFailures) {
+            if (isRateLimited(clientKey, now)) {
                 return@synchronized ResumeResult.Failed(ResumeError.TOO_MANY_ATTEMPTS)
             }
 
             val session = sessionId?.let { sessions[it] }
             if (session == null || session.state != State.CONNECTED) {
-                recent.addLast(now)
+                recordFailure(clientKey, now)
                 return@synchronized ResumeResult.Failed(ResumeError.NOT_FOUND)
             }
 
@@ -144,7 +171,7 @@ class SessionStore(
             val tokenOk = token != null && expected != null &&
                 MessageDigest.isEqual(token.toByteArray(), expected.toByteArray())
             if (!tokenOk) {
-                recent.addLast(now)
+                recordFailure(clientKey, now)
                 return@synchronized ResumeResult.Failed(ResumeError.BAD_TOKEN)
             }
 

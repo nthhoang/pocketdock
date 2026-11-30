@@ -21,11 +21,16 @@ import kotlinx.serialization.json.JsonObject
 import kotlin.time.Duration.Companion.seconds
 
 fun main(args: Array<String>) {
-    val port = System.getenv("PORT")?.toIntOrNull() ?: 8081
+    val httpPort = System.getenv("PORT")?.toIntOrNull() ?: 8081
     val lan = if (args.contains("--lan")) LanServer.fromEnv() else null
     lan?.let { Runtime.getRuntime().addShutdownHook(Thread { it.close() }) }
     try {
-        embeddedServer(Netty, port = port, host = "0.0.0.0") {
+        embeddedServer(Netty, configure = {
+            connector { port = httpPort; host = "0.0.0.0" }
+            connectionGroupSize = 1
+            workerGroupSize = 2
+            callGroupSize = 4
+        }) {
             module(rmiPorts = lan?.rmiPorts ?: RmiPorts.fromEnv(),
                 connectionInfo = lan?.let { { it.connectionInfo() } })
             if (lan != null) monitor.subscribe(ApplicationStarted) { lan.start() }

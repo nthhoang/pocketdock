@@ -8,6 +8,8 @@ version = "0.2.0"
 
 application {
     mainClass.set("com.pocketdock.server.ApplicationKt")
+    applicationDefaultJvmArgs = listOf("-Xms32m", "-Xmx256m", "-XX:MaxDirectMemorySize=64m",
+        "-Dio.netty.allocator.numDirectArenas=2", "-Dio.netty.allocator.numHeapArenas=2")
 }
 
 repositories {

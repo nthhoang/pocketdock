@@ -8,6 +8,27 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SessionStoreTest {
+    @Test
+    fun successfulClientsDoNotLeaveEmptyRateLimitEntries() {
+        val store = newStore()
+        repeat(500) { index ->
+            val session = store.create()
+            assertTrue(store.join(session.id, session.token, "client-$index") is JoinResult.Ok)
+            store.remove(session.id)
+        }
+        assertEquals(0, store.failureClientCount())
+    }
+
+    @Test
+    fun inactiveFailureClientsAreRemovedAndDistinctAddressesHaveABoundedCost() {
+        val store = SessionStore(clock = { now }, maxFailureClients = 32)
+        repeat(500) { store.join("missing", "bad", "client-$it") }
+        assertEquals(32, store.failureClientCount())
+        now += 60_001
+        store.pruneFailures()
+        assertEquals(0, store.failureClientCount())
+    }
+
     private var now = 1_000_000L
 
     private fun newStore() = SessionStore(

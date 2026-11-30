@@ -9,6 +9,28 @@ import org.junit.jupiter.api.Test
 
 class SessionCoordinatorTest {
     @Test
+    fun repeatedSessionCreationAndClosingDoesNotRetainExpiryTasks() = runBlocking {
+        SessionCoordinator(SessionStore(), JsonArray(emptyList())).use { coordinator ->
+            repeat(1000) {
+                val ticket = coordinator.createManaged()
+                coordinator.manage(ticket.sessionId(), ticket.controlToken(), "end")
+            }
+            assertTrue(coordinator.backgroundTaskCount() <= 1,
+                "Only periodic rate-limit cleanup may remain; ended rooms must not keep 2-minute timers")
+        }
+    }
+
+    @Test
+    fun coordinatorShutdownReleasesTasksAndRejectsNewSessions() = runBlocking {
+        val coordinator = SessionCoordinator(SessionStore(), JsonArray(emptyList()))
+        repeat(50) { coordinator.createManaged() }
+        coordinator.close()
+        assertEquals(0, coordinator.backgroundTaskCount())
+        assertThrows(IllegalStateException::class.java) { runBlocking { coordinator.createManaged() } }
+        Unit
+    }
+
+    @Test
     fun unattachedRmiSessionIsRemovedAfterQrExpires() = runBlocking {
         SessionCoordinator(SessionStore(ttlMillis = 30), JsonArray(emptyList())).use { coordinator ->
             val ticket = coordinator.createManaged()

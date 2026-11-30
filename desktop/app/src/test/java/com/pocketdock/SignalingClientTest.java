@@ -11,6 +11,21 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SignalingClientTest {
+    @Test void oversizedFragmentedMessageIsRejectedBeforeBufferCanGrowWithoutLimit() {
+        Handler handler = new Handler();
+        Socket socket = new Socket();
+        try (SessionCommands commands = new SessionCommands(new Control())) {
+            SignalingClient client = new SignalingClient(handler, commands);
+            try {
+                client.onOpen(socket);
+                client.onText(socket, "a".repeat(32768), false);
+                client.onText(socket, "a".repeat(32769), false);
+                assertEquals(1, handler.errors);
+                assertTrue(socket.aborted);
+            } finally { client.close(); }
+        }
+    }
+
     @Test void failedSendReportsOneErrorAndStopsOldConnection() throws Exception {
         Handler handler = new Handler();
         Socket socket = new Socket();

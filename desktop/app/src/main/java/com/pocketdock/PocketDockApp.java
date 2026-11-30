@@ -501,10 +501,11 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         longestGapSec = 0;
         muteButton.setSelected(false);
 
-        final int generation = ++peerGeneration;
+        final int generation = peerGeneration;
         PeerSession session = new PeerSession(iceServers, new PeerSession.Listener() {
             @Override
             public void onSignal(JsonObject message) {
+                if (generation != peerGeneration) return;
                 SignalingClient c = client;
                 if (c != null) c.send(message);
             }
@@ -512,7 +513,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             @Override
             public void onPeerState(String text) {
                 EventLog.add("May tinh: " + text);
-                Platform.runLater(() -> peerLabel.setText(text));
+                deliverPeerEvent(generation, () -> peerLabel.setText(text));
             }
 
             @Override
@@ -523,20 +524,23 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             @Override
             public void onChannelState(String text) {
                 EventLog.add("May tinh: " + text);
-                Platform.runLater(() -> channelLabel.setText(text));
+                deliverPeerEvent(generation, () -> channelLabel.setText(text));
             }
 
             @Override
             public void onControlMessage(String text) {
-                Platform.runLater(() -> handleControlText(text));
+                deliverPeerEvent(generation, () -> handleControlText(text));
             }
 
             @Override
             public void onRemoteMedia(String kind, boolean on, String detail) {
-                Platform.runLater(() -> handleRemoteMedia(kind, on, detail));
+                deliverPeerEvent(generation, () -> handleRemoteMedia(kind, on, detail));
             }
         });
-        session.setRemoteVideoSink(videoView);
+        session.setRemoteVideoSink(frame -> {
+            if (generation == peerGeneration) videoView.onVideoFrame(frame);
+            else frame.release();
+        });
         peer = session;
 
         worker.execute(() -> {
@@ -545,9 +549,14 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                         ? db.getSetting(SettingsView.KEY_QUALITY, "720p") : "720p");
                 session.start();
             } catch (Throwable t) {
-                Platform.runLater(() -> peerLabel.setText("Lỗi khởi tạo WebRTC: " + rootMessage(t)));
+                deliverPeerEvent(generation, () -> peerLabel.setText("Lỗi khởi tạo WebRTC: " + rootMessage(t)));
             }
         });
+    }
+
+    private void deliverPeerEvent(int generation, Runnable event) {
+        if (generation != peerGeneration) return;
+        Platform.runLater(() -> { if (generation == peerGeneration) event.run(); });
     }
 
     // ---------- tự nối lại khi mất kết nối máy chủ ----------
@@ -728,6 +737,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     /** Chỉ đóng kết nối trực tiếp hiện tại, không kết thúc phiên (dùng khi dựng lại kết nối). */
     private void teardownPeer() {
+        peerGeneration++;
         PeerSession p = peer;
         peer = null;
         MouseController mc = mouse;

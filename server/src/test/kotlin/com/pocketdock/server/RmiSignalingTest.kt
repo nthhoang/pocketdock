@@ -277,6 +277,28 @@ class RmiSignalingTest {
     }
 
     @Test
+    fun repeatedPhoneResumeDoesNotAccumulateAwayTimers() {
+        val ticket = control.createSession()
+        val (desktop, created) = attach(ticket)
+        var phone = join(created)
+        desktop.receive("join_request")
+        assertTrue(control.approve(ticket.sessionId(), ticket.controlToken()))
+        var token = phone.receive("joined").text("resumeToken")
+        desktop.receive("resume_info")
+        repeat(15) {
+            phone.close()
+            desktop.receive("device_away")
+            phone = ws()
+            phone.send("resume", "role" to "phone", "sessionId" to ticket.sessionId(), "resumeToken" to token)
+            token = phone.receive("resumed").text("resumeToken")
+            desktop.receive("device_back")
+            assertTrue(coordinator.backgroundTaskCount() <= 1, "Resume must cancel the old away timer")
+        }
+        control.endSession(ticket.sessionId(), ticket.controlToken())
+        phone.receive("bye")
+    }
+
+    @Test
     fun explicitLegacyWebSocketFlowStillWorks() {
         val desktop = ws()
         desktop.send("create_session")

@@ -4,7 +4,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import dev.onvoid.webrtc.CreateSessionDescriptionObserver;
 import dev.onvoid.webrtc.PeerConnectionFactory;
 import dev.onvoid.webrtc.PeerConnectionObserver;
 import dev.onvoid.webrtc.RTCConfiguration;
@@ -15,10 +14,11 @@ import dev.onvoid.webrtc.RTCDataChannelObserver;
 import dev.onvoid.webrtc.RTCDataChannelState;
 import dev.onvoid.webrtc.RTCIceCandidate;
 import dev.onvoid.webrtc.RTCIceServer;
-import dev.onvoid.webrtc.RTCOfferOptions;
 import dev.onvoid.webrtc.RTCPeerConnection;
 import dev.onvoid.webrtc.RTCPeerConnectionState;
 import dev.onvoid.webrtc.RTCRtpTransceiver;
+import dev.onvoid.webrtc.RTCRtpSender;
+import dev.onvoid.webrtc.RTCRtpReceiver;
 import dev.onvoid.webrtc.RTCRtpTransceiverDirection;
 import dev.onvoid.webrtc.RTCRtpTransceiverInit;
 import dev.onvoid.webrtc.RTCSdpType;
@@ -35,6 +35,7 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Một cuộc nối trực tiếp với một điện thoại.
@@ -72,6 +73,7 @@ public final class PeerSession implements PeerConnectionObserver {
     private boolean offerSent;
     private boolean remoteSet;
     private boolean closed;
+    private final AtomicInteger cleanupFailures = new AtomicInteger();
 
     private volatile RTCPeerConnection pc;
     private volatile RTCDataChannel control;
@@ -126,6 +128,7 @@ public final class PeerSession implements PeerConnectionObserver {
     // ---------- khởi tạo ----------
 
     public void start() {
+        synchronized (lock) { if (closed) return; }
         PeerConnectionFactory factory = RtcRuntime.factory();
 
         videoSource = new CustomVideoSource();
@@ -199,26 +202,32 @@ public final class PeerSession implements PeerConnectionObserver {
         RTCRtpTransceiverInit init = new RTCRtpTransceiverInit();
         init.direction = direction;
         RTCRtpTransceiver transceiver = pc.addTransceiver(track, init);
-        if (withStream) {
-            transceiver.getSender().setStreams(List.of(STREAM_ID));
+        try {
+            if (withStream) {
+                RTCRtpSender sender = transceiver.getSender();
+                try { sender.setStreams(List.of(STREAM_ID)); }
+                finally { sender.dispose(); }
+            }
+        } finally {
+            // These wrappers own native references, independent of the connection's references.
+            transceiver.dispose();
         }
     }
 
     private void createOffer() {
-        pc.createOffer(new RTCOfferOptions(), new CreateSessionDescriptionObserver() {
+        RTCPeerConnection connection = pc;
+        if (connection == null) return;
+        // Let WebRTC create and own the offer. The explicit createOffer callback in 0.20.0
+        // hands a native SDP object to JNI without freeing it after copying it to Java.
+        connection.setLocalDescription(new SetSessionDescriptionObserver() {
             @Override
-            public void onSuccess(RTCSessionDescription description) {
-                pc.setLocalDescription(description, new SetSessionDescriptionObserver() {
-                    @Override
-                    public void onSuccess() {
-                        sendOffer(description.sdp);
-                    }
-
-                    @Override
-                    public void onFailure(String error) {
-                        listener.onPeerState("Lỗi đặt mô tả cục bộ: " + error);
-                    }
-                });
+            public void onSuccess() {
+                RTCSessionDescription description;
+                synchronized (lock) {
+                    if (closed) return;
+                    description = connection.getLocalDescription();
+                }
+                if (description != null) sendOffer(description.sdp);
             }
 
             @Override
@@ -229,6 +238,7 @@ public final class PeerSession implements PeerConnectionObserver {
     }
 
     private void sendOffer(String sdp) {
+        synchronized (lock) { if (closed) return; }
         JsonObject offer = new JsonObject();
         offer.addProperty("type", "offer");
         offer.addProperty("sdp", sdp);
@@ -255,6 +265,7 @@ public final class PeerSession implements PeerConnectionObserver {
                     public void onSuccess() {
                         List<RTCIceCandidate> toAdd;
                         synchronized (lock) {
+                            if (closed) return;
                             remoteSet = true;
                             toAdd = new ArrayList<>(pendingRemoteIce);
                             pendingRemoteIce.clear();
@@ -311,6 +322,7 @@ public final class PeerSession implements PeerConnectionObserver {
 
     @Override
     public void onConnectionChange(RTCPeerConnectionState state) {
+        synchronized (lock) { if (closed) return; }
         listener.onPeerState("Kết nối trực tiếp: " + describe(state));
         listener.onPeerStateCode(state.name());
         if (state == RTCPeerConnectionState.CONNECTED) {
@@ -323,25 +335,38 @@ public final class PeerSession implements PeerConnectionObserver {
     /** Được gọi khi điện thoại đồng ý gửi hình hoặc tiếng về làn nhận. */
     @Override
     public void onTrack(RTCRtpTransceiver transceiver) {
-        MediaStreamTrack track = transceiver.getReceiver().getTrack();
-        synchronized (lock) {
-            if (closed) return;
-            if (track instanceof VideoTrack) {
-                VideoTrack video = (VideoTrack) track;
-                remoteVideo = video;
-                VideoTrackSink sink = remoteVideoSink;
-                if (sink != null) video.addSink(sink);
-                EventLog.add("May tinh: lan nhan hinh tu dien thoai san sang");
-            } else if (track instanceof AudioTrack) {
-                AudioTrack audio = (AudioTrack) track;
-                remoteAudio = audio;
-                try {
-                    audio.setVolume(remoteVolume);
-                } catch (RuntimeException e) {
-                    // bỏ qua
+        RTCRtpReceiver receiver = null;
+        MediaStreamTrack track = null;
+        boolean retained = false;
+        try {
+            receiver = transceiver.getReceiver();
+            track = receiver.getTrack();
+            synchronized (lock) {
+                if (closed) return;
+                if (track instanceof VideoTrack video) {
+                    VideoTrack old = remoteVideo;
+                    VideoTrackSink sink = remoteVideoSink;
+                    if (old != null && old != video) {
+                        if (sink != null) quietly(() -> old.removeSink(sink));
+                        quietly(old::dispose);
+                    }
+                    remoteVideo = video;
+                    retained = true;
+                    if (sink != null) video.addSink(sink);
+                    EventLog.add("May tinh: lan nhan hinh tu dien thoai san sang");
+                } else if (track instanceof AudioTrack audio) {
+                    AudioTrack old = remoteAudio;
+                    if (old != null && old != audio) quietly(old::dispose);
+                    remoteAudio = audio;
+                    retained = true;
+                    try { audio.setVolume(remoteVolume); } catch (RuntimeException ignored) { }
+                    EventLog.add("May tinh: lan nhan tieng tu dien thoai san sang");
                 }
-                EventLog.add("May tinh: lan nhan tieng tu dien thoai san sang");
             }
+        } finally {
+            if (!retained && track != null) quietly(track::dispose);
+            if (receiver != null) quietly(receiver::dispose);
+            quietly(transceiver::dispose);
         }
     }
 
@@ -459,6 +484,8 @@ public final class PeerSession implements PeerConnectionObserver {
         synchronized (lock) {
             if (closed) return;
             closed = true;
+            queuedLocalIce.clear();
+            pendingRemoteIce.clear();
         }
         stopMedia();
         quietly(() -> {
@@ -478,6 +505,8 @@ public final class PeerSession implements PeerConnectionObserver {
             RTCPeerConnection p = pc;
             if (p != null) p.close();
         });
+        quietly(() -> { if (remoteVideo != null) remoteVideo.dispose(); });
+        quietly(() -> { if (remoteAudio != null) remoteAudio.dispose(); });
         quietly(() -> { if (videoTrack != null) videoTrack.dispose(); });
         quietly(() -> { LoopbackAudio l = loopback; if (l != null) l.stop(); });
         quietly(() -> { if (audioTrack != null) audioTrack.dispose(); });
@@ -488,13 +517,33 @@ public final class PeerSession implements PeerConnectionObserver {
         quietly(() -> { if (audioSource != null) audioSource.dispose(); });
         quietly(() -> { if (rxVideoSource != null) rxVideoSource.dispose(); });
         quietly(() -> { if (rxAudioSource != null) rxAudioSource.dispose(); });
+        pc = null;
+        control = null;
+        remoteVideo = null;
+        remoteVideoSink = null;
+        remoteAudio = null;
+        videoTrack = null;
+        audioTrack = null;
+        rxVideoTrack = null;
+        rxAudioTrack = null;
+        videoSource = null;
+        audioSource = null;
+        rxVideoSource = null;
+        rxAudioSource = null;
+        pattern = null;
+        beep = null;
+        screen = null;
+        loopback = null;
     }
 
-    private static void quietly(Runnable action) {
+    int cleanupFailureCount() { return cleanupFailures.get(); }
+
+    private void quietly(Runnable action) {
         try {
             action.run();
-        } catch (Throwable ignored) {
-            // dọn dẹp, lỗi lẻ tẻ không quan trọng
+        } catch (Throwable error) {
+            cleanupFailures.incrementAndGet();
+            EventLog.add("WebRTC: loi giai phong tai nguyen native: " + error);
         }
     }
 }

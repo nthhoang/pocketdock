@@ -73,6 +73,9 @@ jobs:
           jpackage --type app-image --name PocketDock
           --input app/build/install/app/lib --main-jar app.jar
           --main-class com.pocketdock.App
+          --java-options "-Xms32m"
+          --java-options "-Xmx384m"
+          --java-options "-XX:MaxDirectMemorySize=128m"
           --add-modules "${{ steps.mods.outputs.list }}"
           --jlink-options "--strip-debug --no-man-pages --no-header-files"
           --win-console --dest dist

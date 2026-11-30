@@ -50,6 +50,7 @@ java {
 
 application {
     mainClass.set("com.pocketdock.App")
+    applicationDefaultJvmArgs = listOf("-Xms32m", "-Xmx384m", "-XX:MaxDirectMemorySize=128m")
 }
 
 tasks.test {

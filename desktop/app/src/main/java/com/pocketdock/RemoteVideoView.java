@@ -21,11 +21,7 @@ public final class RemoteVideoView implements VideoTrackSink {
     private static final FourCC COLOR_FORMAT = FourCC.ARGB;
 
     private final ImageView imageView = new ImageView();
-    private final Object lock = new Object();
-    private byte[] back = new byte[0];   // chỉ luồng nhận hình dùng
-    private byte[] front = new byte[0];  // luồng giao diện đọc, giữ khóa
-    private int frontWidth;
-    private int frontHeight;
+    private final VideoFrameStore buffers = new VideoFrameStore();
     private WritableImage image;
     private final AtomicBoolean drawPending = new AtomicBoolean();
     private final AtomicLong frames = new AtomicLong();
@@ -50,11 +46,8 @@ public final class RemoteVideoView implements VideoTrackSink {
 
     /** Xóa hình cũ (gọi trên luồng giao diện). */
     public void clear() {
-        synchronized (lock) {
-            frontWidth = 0;
-            frontHeight = 0;
-            image = null;
-        }
+        buffers.clear();
+        image = null;
         imageView.setImage(null);
         lastWidth = 0;
         lastHeight = 0;
@@ -63,22 +56,14 @@ public final class RemoteVideoView implements VideoTrackSink {
     @Override
     public void onVideoFrame(VideoFrame frame) {
         try {
-            frames.incrementAndGet();
             VideoFrameBuffer buffer = frame.buffer;
             int w = buffer.getWidth();
             int h = buffer.getHeight();
-            int size = w * h * 4;
-            if (back.length != size) back = new byte[size];
-
-            VideoBufferConverter.convertFromI420(buffer, back, COLOR_FORMAT);
-
-            synchronized (lock) {
-                byte[] swap = front;
-                front = back;
-                back = swap;
-                frontWidth = w;
-                frontHeight = h;
-            }
+            int size = Math.multiplyExact(Math.multiplyExact(w, h), 4);
+            VideoFrameStore.WriteBuffer write = buffers.acquire(size);
+            VideoBufferConverter.convertFromI420(buffer, write.pixels(), COLOR_FORMAT);
+            if (!buffers.publish(write, w, h)) return;
+            frames.incrementAndGet();
             lastWidth = w;
             lastHeight = h;
 
@@ -102,14 +87,13 @@ public final class RemoteVideoView implements VideoTrackSink {
 
     private void draw() {
         drawPending.set(false);
-        synchronized (lock) {
-            if (frontWidth == 0 || front.length < frontWidth * frontHeight * 4) return;
-            if (image == null || (int) image.getWidth() != frontWidth || (int) image.getHeight() != frontHeight) {
-                image = new WritableImage(frontWidth, frontHeight);
+        buffers.read((front, width, height) -> {
+            if (image == null || (int) image.getWidth() != width || (int) image.getHeight() != height) {
+                image = new WritableImage(width, height);
                 imageView.setImage(image);
             }
-            image.getPixelWriter().setPixels(0, 0, frontWidth, frontHeight,
-                    PixelFormat.getByteBgraInstance(), front, 0, frontWidth * 4);
-        }
+            image.getPixelWriter().setPixels(0, 0, width, height,
+                    PixelFormat.getByteBgraInstance(), front, 0, width * 4);
+        });
     }
 }
