@@ -8,6 +8,8 @@ import io.ktor.websocket.WebSocketSession
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
 import com.pocketdock.rmi.SessionTicket
+import com.pocketdock.rmi.SessionCallback
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.cancel
@@ -37,12 +39,21 @@ import kotlin.coroutines.cancellation.CancellationException
 private val json = Json { ignoreUnknownKeys = true }
 
 private class Room(val session: SessionStore.Session, val controlToken: String? = null) {
+    var callback: CallbackDelivery? = null
     // Một bên đang tạm vắng thì trường tương ứng là null
     @Volatile
     var desktop: WebSocketSession? = null
 
     @Volatile
     var phone: WebSocketSession? = null
+}
+
+private data class CallbackEvent(val state: String? = null, val device: String? = null)
+
+private class CallbackDelivery(val remote: SessionCallback) {
+    val events = Channel<CallbackEvent>(32)
+    @Volatile var active = true
+    fun discard() { active = false; events.cancel() }
 }
 
 private fun parse(text: String): JsonObject? =
@@ -98,8 +109,55 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
     // Việc đếm giờ giữ phòng phải sống lâu hơn kết nối WebSocket của bên vừa rời
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    // Network calls never run under the session mutex. One queue preserves each desktop's event order.
+    private fun emit(room: Room, event: CallbackEvent) {
+        val delivery = room.callback ?: return
+        if (delivery.events.trySend(event).isFailure) callbackFailed(room, delivery)
+    }
+
+    private fun callbackFailed(room: Room, delivery: CallbackDelivery) {
+        scope.launch {
+            mutex.withLock {
+                if (rooms[room.session.id] !== room || room.callback !== delivery) return@withLock
+                delivery.discard()
+                room.desktop?.sendMsg(msg("rmi_callback_failed"))
+                dropRoom(room, "rmi_callback_failed")
+            }
+        }
+    }
+
+    suspend fun registerCallback(id: String, token: String, callback: SessionCallback) {
+        val state = mutex.withLock {
+            (authenticatedRoom(id, token) ?: throw SecurityException("Invalid session credentials")).session.state.name
+        }
+        // Confirm the server can reach the exported desktop object before the desktop displays a QR.
+        withContext(Dispatchers.IO) { callback.onStateChanged(id, state) }
+        mutex.withLock {
+            val room = authenticatedRoom(id, token) ?: throw SecurityException("Invalid session credentials")
+            room.callback?.discard()
+            val delivery = CallbackDelivery(callback)
+            room.callback = delivery
+            scope.launch(Dispatchers.IO) {
+                try {
+                    for (event in delivery.events) {
+                        if (!delivery.active) break
+                        if (event.device != null) callback.onJoinRequested(id, event.device)
+                        else callback.onStateChanged(id, requireNotNull(event.state))
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    callbackFailed(room, delivery)
+                }
+            }
+            if (room.session.state.name != state) emit(room, CallbackEvent(state = room.session.state.name))
+        }
+    }
+
     private suspend fun dropRoom(room: Room, reason: String) {
         room.session.state = SessionStore.State.EXPIRED
+        emit(room, CallbackEvent(state = "ENDED"))
+        room.callback?.events?.close()
         rooms.remove(room.session.id)
         store.remove(room.session.id)
         room.phone?.let {
@@ -116,6 +174,8 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                 if (rooms[room.session.id] !== room) return@withLock
                 if (!store.expireAway(room.session.id, role)) return@withLock
                 room.session.state = SessionStore.State.EXPIRED
+                emit(room, CallbackEvent(state = "EXPIRED"))
+                room.callback?.events?.close()
                 rooms.remove(room.session.id)
                 if (role == SessionStore.Role.PHONE) {
                     room.desktop?.sendMsg(msg("device_left"))
@@ -136,6 +196,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                 if (rooms[room.session.id] !== room) return@withLock
                 // join có thể đã đánh dấu EXPIRED trước khi tác vụ đếm giờ lấy được khóa.
                 if (store.expireIfWaiting(room.session.id) || room.session.state == SessionStore.State.EXPIRED) {
+                    emit(room, CallbackEvent(state = "EXPIRED"))
                     if (room.desktop == null) dropRoom(room, "expired")
                     else room.desktop?.sendMsg(msg("session_expired"))
                 }
@@ -179,10 +240,13 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
         room.desktop?.sendMsg(msg("resume_info",
             "resumeToken" to store.resumeToken(room.session.id, SessionStore.Role.DESKTOP),
             "resumeWindowSec" to windowSec))
+        emit(room, CallbackEvent(state = "CONNECTED"))
         return true
     }
 
     private suspend fun rejectRoom(room: Room) {
+        emit(room, CallbackEvent(state = "REJECTED"))
+        room.callback?.events?.close()
         rooms.remove(room.session.id)
         store.reject(room.session.id)
         room.phone?.let { it.sendMsg(msg("rejected")); it.closeQuietly("rejected") }
@@ -268,7 +332,12 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                 joinedRoom = room
                 val device = (m.str("deviceInfo") ?: "Thiết bị không rõ").take(60)
                 sendMsg(msg("waiting_approval"))
-                room.desktop?.sendMsg(msg("join_request", "device" to device))
+                if (room.callback != null) {
+                    emit(room, CallbackEvent(device = device))
+                    emit(room, CallbackEvent(state = "PENDING_APPROVAL"))
+                } else {
+                    room.desktop?.sendMsg(msg("join_request", "device" to device))
+                }
             }
 
             "approve" -> {
@@ -320,6 +389,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                                 )
                             )
                             room.desktop?.sendMsg(msg("device_back", "device" to device))
+                            emit(room, CallbackEvent(state = "PHONE_BACK"))
                             if (old != null && old !== self) old.closeQuietly("replaced")
                         } else {
                             val old = room.desktop
@@ -336,6 +406,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                                 )
                             )
                             room.phone?.sendMsg(msg("desktop_back"))
+                            emit(room, CallbackEvent(state = "DESKTOP_BACK"))
                             if (old != null && old !== self) old.closeQuietly("replaced")
                         }
                     }
@@ -409,6 +480,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                     store.markAway(room.session.id, SessionStore.Role.DESKTOP)
                 ) {
                     room.desktop = null
+                    emit(room, CallbackEvent(state = "DESKTOP_AWAY"))
                     room.phone?.sendMsg(msg("desktop_away", "resumeWindowSec" to windowSec))
                     scheduleAwayExpiry(room, SessionStore.Role.DESKTOP)
                 } else {
@@ -422,9 +494,12 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                     store.markAway(room.session.id, SessionStore.Role.PHONE)
                 ) {
                     room.phone = null
+                    emit(room, CallbackEvent(state = "PHONE_AWAY"))
                     room.desktop?.sendMsg(msg("device_away", "resumeWindowSec" to windowSec))
                     scheduleAwayExpiry(room, SessionStore.Role.PHONE)
                 } else {
+                    emit(room, CallbackEvent(state = "ENDED"))
+                    room.callback?.events?.close()
                     rooms.remove(room.session.id)
                     store.remove(room.session.id)
                     room.desktop?.sendMsg(msg("device_left"))

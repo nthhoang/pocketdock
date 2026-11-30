@@ -7,6 +7,7 @@ on:
       - 'rmi-api/**'
       - 'web/**'
       - 'tests/**'
+      - 'chay-server.sh'
       - '.github/workflows/build-desktop.yml'
   workflow_dispatch:
 
@@ -86,7 +87,7 @@ jobs:
           mkdir -p dist/PocketDock/server dist/PocketDock/web
           cp -r ../server/build/install/pocketdock-server/* dist/PocketDock/server/
           cp -r ../web/* dist/PocketDock/web/
-          cp pack/Chay-PocketDock.bat pack/HUONG-DAN.txt dist/PocketDock/
+          cp pack/Chay-PocketDock.bat pack/Chay-Cung-May.bat pack/Cau-Hinh-Mang.ps1 pack/HUONG-DAN.txt dist/PocketDock/
 
       - name: Kiểm tra bản đóng gói có đủ thư viện
         run: |
@@ -108,6 +109,7 @@ jobs:
           ls dist/PocketDock/server/lib | grep "rmi-api"
           test -f dist/PocketDock/web/index.html
           test -f dist/PocketDock/Chay-PocketDock.bat
+          test -f dist/PocketDock/Cau-Hinh-Mang.ps1
           test -f dist/PocketDock/runtime/bin/java.exe
           echo "--- module trong runtime ---"
           ls dist/PocketDock/runtime/bin; dist/PocketDock/runtime/bin/java.exe --list-modules || true
@@ -139,9 +141,13 @@ jobs:
           echo "--- ketqua/selftest.txt ---"
           cat ketqua/selftest.txt
 
+      - name: Kiểm tra màn hình nhập server của bản Windows
+        run: |
+          timeout 45 dist/PocketDock/PocketDock.exe --launcher-check
+          test -f ketqua/launcher.txt
+          grep -q 'OK' ketqua/launcher.txt
+
       - uses: actions/upload-artifact@v4
         with:
           name: PocketDock-windows
-          path: |
-            desktop/dist
-            desktop/ketqua
+          path: desktop/dist/PocketDock/

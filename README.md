@@ -29,7 +29,7 @@ Không làm: màn hình mở rộng thật, trình điều khiển ảo tự vi�
 
 Đã xong và đã chạy thử trên Ubuntu với iPhone: ghép nối bằng mã QR, truyền hình thử và tiếng thử, dùng webcam và micro của điện thoại, giữ phòng 90 giây để nối lại, lưu lịch sử vào cơ sở dữ liệu, màn hình kiểm tra hệ thống.
 
-Đã bổ sung Java RMI cho quản lý phiên desktop–server trên cùng máy tính, có kiểm thử tích hợp RMI/WebSocket trên Ubuntu. Workflow GitHub Actions đã build, chạy test và kiểm tra RMI bằng runtime đóng gói trên Windows; vẫn chưa thử toàn bộ chức năng trên máy Windows sử dụng thực tế.
+Đã bổ sung Java RMI cho quản lý phiên desktop–server và RMI callback để máy chủ báo yêu cầu ghép nối, thay đổi trạng thái về desktop. Có cấu hình chạy trên cùng máy hoặc giữa hai máy trong LAN và bộ kiểm thử tích hợp RMI/WebSocket. Chưa xác nhận bản bổ sung này bằng demo trên hai máy vật lý; vẫn cần thử toàn bộ chức năng trên máy Windows sử dụng thực tế.
 
 Đã viết xong nhưng **chưa thử trên máy Windows thật** (chờ đợt mượn máy W2): chụp màn hình thật, điều khiển chuột bằng chạm, lấy âm thanh của máy tính, đưa tiếng micro vào VB-Cable. Trên Ubuntu các phần này tự tắt và dùng hình thử, tiếng bíp để vẫn chạy được.
 
@@ -56,21 +56,44 @@ pocketdock/
 - Trang web: HTML, CSS, JavaScript thuần, không dùng framework.
 - Windows: chương trình phụ C# (.NET Framework 4.8, NAudio) để lấy âm thanh; đóng gói bằng jpackage trên GitHub Actions.
 
+## Chạy nhanh: Linux làm server, Windows mở ứng dụng
+
+Trên Linux cần JDK 21 và cloudflared. Từ thư mục gốc project chỉ chạy:
+
+```bash
+./chay-server.sh
+```
+
+Script tự build phần thay đổi, chọn IP LAN, bật server/RMI và đường hầm HTTPS trong cùng một terminal. Terminal in địa chỉ cần nhập trên Windows. Giữ terminal mở; `Ctrl+C` dừng server và đường hầm. Có thể đặt `POCKETDOCK_RMI_HOST` trước khi chạy nếu máy có VPN hoặc nhiều card mạng và muốn chọn IP khác.
+
+Trên Windows tải artifact **PocketDock-windows** của workflow GitHub Actions mới nhất, giải nén toàn bộ rồi mở `PocketDock.exe` hoặc `Chay-PocketDock.bat`. Bản đóng gói đã có Java, thư viện WebRTC và chương trình phụ âm thanh, không cần cài JDK hoặc build trên Windows.
+
+1. Nhập IP Linux (ví dụ `192.168.1.12`); lần sau ứng dụng nhớ địa chỉ này.
+2. Lần đầu, bấm **Cho phép kết nối trong mạng nội bộ** và chấp nhận hộp thoại Windows để cấu hình firewall cho ứng dụng trong LAN.
+3. Bấm **Kết nối**. Ứng dụng tự lấy HTTPS và cổng registry từ server, chọn IP callback rồi hiện QR.
+4. Điện thoại quét QR; trên Windows bấm **Cho phép**.
+
+Không cần chép URL cloudflared, tìm IP Windows hoặc đặt biến môi trường. Server tự kiểm tra DNS/HTTPS trước khi báo sẵn sàng; ứng dụng chờ trong lúc này, lần đầu có thể mất 1–2 phút. Nếu cloudflared thoát hoặc bị giới hạn yêu cầu, server tự thử lại sau 60 giây, tối đa 3 lần; không cần chạy lại lệnh. Cấu hình địa chỉ được lưu ở `~/.pocketdock/connection.properties`; URL HTTPS được lấy mới mỗi lần mở app. Sau khi khởi động lại server Linux, mở lại ứng dụng Windows để lấy địa chỉ HTTPS mới.
+
+Ba thiết bị cần truy cập được nhau trong LAN. Nếu firewall Linux đang bật, cần cho phép TCP 8081, 1099, 1100 từ máy Windows; script không tự thay đổi firewall Linux. Nút mạng Windows chỉ cho phép `PocketDock.exe` nhận TCP callback 1101 và UDP WebRTC từ cùng subnet. Vẫn cần OBS Virtual Camera/VB-Cable khi muốn đưa camera/micro vào ứng dụng họp.
+
 ### Java RMI trong quản lý phiên
 
 Desktop dùng Java RMI để tạo phiên, cho phép hoặc từ chối điện thoại, kết thúc phiên và truy vấn trạng thái. Máy chủ Kotlin/JVM triển khai giao diện Java trong `rmi-api/`; bộ điều phối phiên dùng chung trạng thái với WebSocket và xử lý tuần tự các thay đổi.
 
-- **Java RMI:** nghiệp vụ quản lý phiên giữa hai tiến trình desktop và server trên cùng máy tính, kể cả chế độ `--auto`.
+- **Java RMI:** desktop gọi nghiệp vụ quản lý phiên trên server; server gọi đối tượng `SessionCallback` do desktop export để báo thiết bị xin ghép nối và thay đổi trạng thái. Hỗ trợ hai máy trong LAN; chế độ `--auto` tiếp tục chạy cùng máy.
 - **WebSocket:** gắn kết nối desktop vào phiên đã tạo; điện thoại ghép nối, nhận thông báo; hai bên trao đổi SDP/ICE và nối lại phiên.
 - **WebRTC:** truyền hình, tiếng và thao tác chạm giữa máy tính và điện thoại theo mô hình P2P.
 
-Registry RMI mặc định dùng cổng 1099, dịch vụ dùng cổng 1100; cả hai chỉ lắng nghe tại `127.0.0.1`. Mỗi phiên có mã quyền quản lý 256 bit riêng, không đưa vào mã QR và không gửi cho điện thoại. Mã này được giữ trong desktop khi nối lại WebSocket, rồi mất hiệu lực khi phiên bị xóa. Điện thoại chỉ dùng trình duyệt, không gọi RMI.
+Registry RMI mặc định dùng cổng 1099, dịch vụ dùng cổng 1100 và callback trên desktop dùng cổng 1101. Mặc định các cổng chỉ lắng nghe tại `127.0.0.1`; khi chạy LAN cần cấu hình địa chỉ có thể truy cập từ máy bên kia. Mỗi phiên có mã quyền quản lý 256 bit riêng, không đưa vào mã QR và không gửi cho điện thoại. Mã này được giữ trong desktop khi nối lại WebSocket, rồi mất hiệu lực khi phiên bị xóa. Điện thoại chỉ dùng trình duyệt, không gọi RMI.
 
-Bản đầu chưa hỗ trợ RMI qua mạng giữa hai máy. Nếu dùng máy chủ từ xa hoặc máy chủ cũ, đặt `POCKETDOCK_SESSION_TRANSPORT=websocket` trên desktop để dùng luồng quản lý phiên WebSocket tương thích. Desktop không tự đổi sang WebSocket khi RMI lỗi.
+Desktop đăng ký callback và máy chủ gọi thử chiều ngược trước khi hiện QR. Khi nối lại, callback được đăng ký lại cho kết nối mới. Callback cũ bị thu hồi; thông báo từ phiên/kết nối cũ không được cập nhật giao diện. Nếu callback mất kết nối, máy chủ kết thúc phiên và báo lỗi qua WebSocket thay vì để điện thoại chờ duyệt mãi. Callback chạy ngoài khóa quản lý phiên và có thời hạn kết nối/đọc, nên desktop chậm không giữ khóa của các phiên khác.
+
+Đặt `POCKETDOCK_SESSION_TRANSPORT=websocket` để dùng luồng quản lý phiên tương thích không có RMI/callback. Desktop không tự đổi sang WebSocket khi RMI lỗi. Cần build lại cả server và desktop cùng phiên bản khi thay giao diện RMI.
 
 ## Chạy thử trên máy phát triển
 
-Cần JDK 21 và cloudflared (để điện thoại truy cập được qua HTTPS). Giữ các thư mục `server/`, `desktop/`, `rmi-api/` cùng cấp khi build. Bảo đảm các cổng 8081, 1099, 1100 chưa bị chiếm. Mở ba cửa sổ dòng lệnh:
+Cần JDK 21 và cloudflared (để điện thoại truy cập được qua HTTPS). Giữ các thư mục `server/`, `desktop/`, `rmi-api/` cùng cấp khi build. Bảo đảm các cổng 8081, 1099, 1100, 1101 chưa bị chiếm. Mở ba cửa sổ dòng lệnh:
 
 ```bash
 # 1. Máy chủ
@@ -89,6 +112,52 @@ Quét mã QR bằng điện thoại cùng mạng Wi-Fi, rồi chọn "Cho phép"
 
 Chạy kiểm thử: `cd server && ./gradlew test` và `cd desktop && ./gradlew test`. Kiểm thử JavaScript cần Node.js 22 trở lên: `node --test tests/web-signaling.test.cjs` từ thư mục gốc. Bộ kiểm thử có các trường hợp mã QR hết hạn, gắn phiên RMI muộn, nối lại khi một bên đã quá hạn, lỗi gửi WebSocket và callback từ kết nối cũ.
 
+## Cấu hình thủ công và kiểm tra riêng RMI
+
+Các lệnh dưới đây dành cho việc kiểm tra hoặc cấu hình đặc biệt. Cách chạy hằng ngày ở mục "Chạy nhanh" không cần các biến môi trường này.
+
+Ví dụ máy B chạy server có IP `192.168.1.20`, máy A chạy desktop có IP `192.168.1.10`. Thay hai IP bằng địa chỉ thật. Hai máy phải truy cập trực tiếp được nhau; mạng Wi-Fi có chế độ cách ly thiết bị sẽ chặn callback. Các lệnh dưới đây dùng PowerShell trên Windows.
+
+Trên máy B, từ thư mục gốc repo:
+
+```powershell
+cd server
+$env:POCKETDOCK_RMI_HOST="192.168.1.20"
+.\gradlew.bat run
+```
+
+Mở terminal thứ hai trên máy B để tạo HTTPS cho điện thoại:
+
+```powershell
+cloudflared tunnel --url http://localhost:8081
+```
+
+Trên máy A, từ thư mục gốc repo, dùng địa chỉ HTTPS vừa nhận:
+
+```powershell
+cd desktop
+$env:POCKETDOCK_SERVER="http://192.168.1.20:8081"
+$env:POCKETDOCK_RMI_CALLBACK_HOST="192.168.1.10"
+$env:POCKETDOCK_PUBLIC_URL="https://xxxx.trycloudflare.com"
+.\gradlew.bat run
+```
+
+Nếu dùng bản đóng gói với cấu hình thủ công, đặt các biến tương tự trong PowerShell rồi chạy `.\PocketDock.exe`, không thêm `--auto`. Khi có biến `POCKETDOCK_SERVER`, ứng dụng dùng cấu hình môi trường và bỏ qua màn hình nhập IP. Trên Linux, dùng `export TEN_BIEN=gia_tri` và `./gradlew run` thay cú pháp PowerShell.
+
+Cho phép TCP vào máy B ở cổng 8081, 1099, 1100 và vào máy A ở cổng 1101 trên firewall của mạng riêng. Không chuyển tiếp các cổng RMI qua cloudflared. Bản RMI này dùng TCP không mã hóa, dành cho LAN tin cậy; không mở trực tiếp ra Internet. `POCKETDOCK_SERVER` và `POCKETDOCK_RMI_HOST` trên desktop phải dùng cùng tên/IP server; địa chỉ HTTPS cho điện thoại đặt riêng ở `POCKETDOCK_PUBLIC_URL`. Nếu không đặt IP callback, desktop tự chọn địa chỉ nguồn của kết nối tới registry; máy có VPN/nhiều card mạng nên đặt rõ như ví dụ.
+
+Khi điện thoại quét QR, server gọi `onJoinRequested()` qua RMI về máy A để hiện hộp thoại. Khi cho phép hoặc ngắt phiên, `onStateChanged()` báo trạng thái; xem các dòng `RMI callback` trong `desktop/ketqua/m4-nhat-ky.txt` khi chạy bằng Gradle (bản đóng gói ghi trong `ketqua/` của thư mục chạy).
+
+Có thể kiểm tra riêng RMI hai chiều mà không mở JavaFX/điện thoại. Sau khi build server hoặc desktop, từ gốc repo trên máy A chạy (dừng desktop để giải phóng cổng 1101):
+
+```powershell
+$env:POCKETDOCK_RMI_HOST="192.168.1.20"
+$env:POCKETDOCK_RMI_CALLBACK_HOST="192.168.1.10"
+java -cp "rmi-api/build/libs/*" com.pocketdock.rmi.SessionControlProbe
+```
+
+Kết quả mong đợi gồm `RMI callback: WAITING`, `RMI callback: ENDED` và `create/status/approval guard/end + callbacks OK`. Đây là chương trình demo console, không tạo luồng hình/tiếng WebRTC.
+
 ## Kiểm tra máy có đủ điều kiện chạy không
 
 Trong ứng dụng có màn hình "Kiểm tra hệ thống", kèm nút "Xuất báo cáo lỗi" để lưu một file chữ gửi cho người hỗ trợ. Có thể chạy kiểm tra mà không mở giao diện:
@@ -104,7 +173,7 @@ Kết quả được in ra màn hình và ghi vào `ketqua/selftest.txt`.
 
 GitHub Actions dựng bản chạy cho Windows ở mỗi lần đẩy mã lên (xem tab Actions). Tải gói `PocketDock-windows`, giải nén rồi chạy `PocketDock/PocketDock.exe`. Bản này chưa được ký số nên Windows có thể hiện cảnh báo SmartScreen.
 
-Để chạy gọn trên một máy Windows, bấm đúp `Chay-PocketDock.bat` (hoặc chạy `PocketDock.exe --auto`). Ứng dụng tự bật máy chủ đi kèm và đường hầm HTTPS cloudflared, lấy địa chỉ cho điện thoại rồi hiện mã QR; đóng ứng dụng thì cả hai cùng tắt. Máy cần có Internet, và lần đầu chương trình tự tải cloudflared. Khi phát triển trên Ubuntu cũng dùng được: chạy `cd server && ./gradlew installDist` một lần, rồi `cd desktop && ./gradlew run --args="--auto"` (cần cài sẵn cloudflared).
+Mặc định `PocketDock.exe` và `Chay-PocketDock.bat` mở màn hình nhập IP server Linux. Để chạy cả server lẫn desktop trên một máy Windows, dùng `Chay-Cung-May.bat` (hoặc `PocketDock.exe --auto`). Chế độ cùng máy tự bật server đi kèm và đường hầm HTTPS cloudflared, lấy địa chỉ cho điện thoại rồi hiện QR; đóng ứng dụng thì cả hai cùng tắt. Máy cần có Internet, và lần đầu chương trình tự tải cloudflared. Khi phát triển trên Ubuntu cũng dùng được: chạy `cd server && ./gradlew installDist` một lần, rồi `cd desktop && ./gradlew run --args="--auto"` (cần cài sẵn cloudflared).
 
 ## Biến môi trường
 
@@ -116,7 +185,12 @@ GitHub Actions dựng bản chạy cho Windows ở mỗi lần đẩy mã lên (
 | `WEB_DIR` | Thư mục trang web mà máy chủ phát | `../web` |
 | `POCKETDOCK_RMI_REGISTRY_PORT` | Cổng registry RMI, đặt giống nhau trên server và desktop | 1099 |
 | `POCKETDOCK_RMI_SERVICE_PORT` | Cổng dịch vụ RMI của server, khác cổng registry | 1100 |
-| `POCKETDOCK_SESSION_TRANSPORT` | Desktop dùng `rmi` (server cùng máy) hoặc `websocket` (tương thích) để quản lý phiên | `rmi` |
+| `POCKETDOCK_RMI_HOST` | IP/tên server ghi trong RMI stub; trên desktop có thể bỏ để lấy host từ `POCKETDOCK_SERVER` | server: `127.0.0.1` |
+| `POCKETDOCK_RMI_BIND` | Địa chỉ server lắng nghe RMI; có thể đặt `0.0.0.0` để nghe mọi card mạng | giống `POCKETDOCK_RMI_HOST` |
+| `POCKETDOCK_RMI_CALLBACK_HOST` | IP của desktop mà server gọi ngược tới | tự chọn theo đường tới registry |
+| `POCKETDOCK_RMI_CALLBACK_PORT` | Cổng callback trên desktop | 1101 |
+| `POCKETDOCK_RMI_CALLBACK_BIND` | Địa chỉ desktop lắng nghe callback | giống IP callback |
+| `POCKETDOCK_SESSION_TRANSPORT` | Desktop dùng `rmi` hoặc `websocket` (tương thích) để quản lý phiên | `rmi` |
 | `POCKETDOCK_SERVER` | Địa chỉ máy chủ mà ứng dụng máy tính nối tới | `http://localhost:8081` |
 | `POCKETDOCK_PUBLIC_URL` | Địa chỉ điện thoại sẽ mở (phải là HTTPS) | giống `POCKETDOCK_SERVER` |
 | `POCKETDOCK_DB` | File cơ sở dữ liệu SQLite | `~/.pocketdock/pocketdock.db` |

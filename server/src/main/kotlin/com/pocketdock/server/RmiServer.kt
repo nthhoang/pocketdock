@@ -1,6 +1,7 @@
 package com.pocketdock.server
 
-import com.pocketdock.rmi.LoopbackSockets
+import com.pocketdock.rmi.EndpointSockets
+import com.pocketdock.rmi.SessionCallback
 import com.pocketdock.rmi.SessionControl
 import com.pocketdock.rmi.SessionTicket
 import kotlinx.coroutines.runBlocking
@@ -8,8 +9,11 @@ import java.rmi.registry.LocateRegistry
 import java.rmi.registry.Registry
 import java.rmi.server.UnicastRemoteObject
 
-/** Fixed ports simplify local packaging; neither endpoint accepts LAN connections. */
-data class RmiPorts(val registry: Int = 1099, val service: Int = 1100) {
+/** Local by default; advertise the server's LAN address to accept calls from another machine. */
+data class RmiPorts(
+    val registry: Int = 1099, val service: Int = 1100,
+    val host: String = "127.0.0.1", val bindAddress: String = host,
+) {
     init {
         require(registry in 1..65535 && service in 1..65535 && registry != service) { "Invalid RMI ports" }
     }
@@ -17,6 +21,8 @@ data class RmiPorts(val registry: Int = 1099, val service: Int = 1100) {
         fun fromEnv(): RmiPorts = RmiPorts(
             System.getenv("POCKETDOCK_RMI_REGISTRY_PORT")?.toInt() ?: 1099,
             System.getenv("POCKETDOCK_RMI_SERVICE_PORT")?.toInt() ?: 1100,
+            System.getenv("POCKETDOCK_RMI_HOST") ?: "127.0.0.1",
+            System.getenv("POCKETDOCK_RMI_BIND") ?: (System.getenv("POCKETDOCK_RMI_HOST") ?: "127.0.0.1"),
         )
     }
 }
@@ -24,6 +30,9 @@ data class RmiPorts(val registry: Int = 1099, val service: Int = 1100) {
 class RmiServer(coordinator: SessionCoordinator, ports: RmiPorts) : AutoCloseable {
     private val service = object : SessionControl {
         override fun createSession(): SessionTicket = runBlocking { coordinator.createManaged() }
+        override fun registerCallback(sessionId: String, controlToken: String, callback: SessionCallback) {
+            runBlocking { coordinator.registerCallback(sessionId, controlToken, callback) }
+        }
         override fun approve(sessionId: String, controlToken: String): Boolean =
             runBlocking { coordinator.manage(sessionId, controlToken, "approve") == "CONNECTED" }
         override fun reject(sessionId: String, controlToken: String) {
@@ -38,7 +47,7 @@ class RmiServer(coordinator: SessionCoordinator, ports: RmiPorts) : AutoCloseabl
     private val registry: Registry
 
     init {
-        val sockets = LoopbackSockets()
+        val sockets = EndpointSockets(ports.host, ports.bindAddress)
         val stub = UnicastRemoteObject.exportObject(service, ports.service, sockets, sockets)
         try {
             registry = LocateRegistry.createRegistry(ports.registry, sockets, sockets)

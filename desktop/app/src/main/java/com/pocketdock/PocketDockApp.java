@@ -42,13 +42,13 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 public class PocketDockApp extends Application implements SignalingClient.Handler {
-    private final SessionCommands sessionCommands = new SessionCommands();
+    private SessionCommands sessionCommands;
     private String pendingApprovalDevice;
     private long signalingGeneration;
 
     // Địa chỉ máy chủ để app kết nối, và địa chỉ công khai để ghi vào mã QR cho điện thoại mở
-    private static final String SERVER = env("POCKETDOCK_SERVER", "http://localhost:8081");
-    private static final String PUBLIC_URL = env("POCKETDOCK_PUBLIC_URL", SERVER);
+    private String SERVER = env("POCKETDOCK_SERVER", "http://localhost:8081");
+    private String PUBLIC_URL = env("POCKETDOCK_PUBLIC_URL", SERVER);
 
     private Stage stage;
     private final ImageView qrView = new ImageView();
@@ -125,6 +125,30 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     @Override
     public void start(Stage primaryStage) {
         this.stage = primaryStage;
+        boolean launcherCheck = getParameters().getRaw().contains("--launcher-check");
+        if (!launcherCheck && (AutoStack.override("POCKETDOCK_SERVER") != null || System.getenv("POCKETDOCK_SERVER") != null)) {
+            sessionCommands = new SessionCommands();
+            startConnected();
+        } else {
+            StartupView.show(stage, profile -> {
+                SERVER = profile.serverUrl();
+                PUBLIC_URL = profile.publicUrl();
+                sessionCommands = new SessionCommands(null, profile.environment());
+                startConnected();
+            });
+            if (launcherCheck) Platform.runLater(() -> {
+                try {
+                    if (!stage.isShowing() || stage.getScene().lookup("#server-address") == null)
+                        throw new IllegalStateException("Startup screen did not open");
+                    java.nio.file.Files.createDirectories(Path.of("ketqua"));
+                    java.nio.file.Files.writeString(Path.of("ketqua", "launcher.txt"), "OK: startup screen opened\n");
+                } catch (Exception error) { throw new RuntimeException(error); }
+                finally { Platform.exit(); }
+            });
+        }
+    }
+
+    private void startConnected() {
         openDatabase();
 
         Label title = new Label("PocketDock");
@@ -195,7 +219,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         closePeer();
         if (mouse != null) mouse.close();
         if (client != null) client.close();
-        sessionCommands.close();
+        if (sessionCommands != null) sessionCommands.close();
         worker.execute(RtcRuntime::shutdown);
         worker.shutdown();
         try {
@@ -231,7 +255,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                 () -> generation == signalingGeneration, Platform::runLater), sessionCommands);
     }
 
-    private static URI wsUri() {
+    private URI wsUri() {
         String base = SERVER.replaceAll("/+$", "");
         return URI.create(base.replaceFirst("^http", "ws") + "/ws");
     }
@@ -270,8 +294,16 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     private void handle(String type, JsonObject m) {
         switch (type) {
+            case "rmi_state" -> EventLog.add("RMI callback: phien " + str(m, "sessionId") + " -> " + str(m, "state"));
+            case "rmi_callback_failed" -> {
+                // The server has deleted this room; create a fresh session instead of resuming it.
+                sessionActive = false;
+                resumeMode = false;
+                resumeToken = null;
+            }
             case "session_created" -> {
                 sessionId = m.get("sessionId").getAsString();
+                deviceGone = false;
                 resumeToken = null;
                 sessionActive = false;
                 phoneAway = false;
@@ -337,7 +369,12 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                 setStatus("Mã QR đã hết hạn, đang tạo mã mới...");
                 client.send("create_session");
             }
-            case "join_request" -> askApproval(m.get("device").getAsString());
+            case "join_request" -> {
+                if (!deviceGone && sessionId != null && (!m.has("sessionId") || sessionId.equals(str(m, "sessionId")))) {
+                    EventLog.add("Yeu cau ghep noi: " + m.get("device").getAsString());
+                    askApproval(m.get("device").getAsString());
+                }
+            }
             case "answer" -> {
                 PeerSession p = peer;
                 if (p != null && m.has("sdp")) {
@@ -426,6 +463,8 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     private void connectionLost(String text) {
         pendingApprovalDevice = null;
+        deviceGone = true;
+        if (pendingDialog != null) pendingDialog.close();
         if (sessionActive && resumeToken != null && sessionId != null) {
             // Đang có điện thoại: giữ nguyên kết nối trực tiếp và thử nối lại phòng
             startResume(text);

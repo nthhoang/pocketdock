@@ -16,13 +16,23 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import java.io.File
+import io.ktor.http.ContentType
+import kotlinx.serialization.json.JsonObject
 import kotlin.time.Duration.Companion.seconds
 
-fun main() {
+fun main(args: Array<String>) {
     val port = System.getenv("PORT")?.toIntOrNull() ?: 8081
-    embeddedServer(Netty, port = port, host = "0.0.0.0") {
-        module(rmiPorts = RmiPorts.fromEnv())
-    }.start(wait = true)
+    val lan = if (args.contains("--lan")) LanServer.fromEnv() else null
+    lan?.let { Runtime.getRuntime().addShutdownHook(Thread { it.close() }) }
+    try {
+        embeddedServer(Netty, port = port, host = "0.0.0.0") {
+            module(rmiPorts = lan?.rmiPorts ?: RmiPorts.fromEnv(),
+                connectionInfo = lan?.let { { it.connectionInfo() } })
+            if (lan != null) monitor.subscribe(ApplicationStarted) { lan.start() }
+        }.start(wait = true)
+    } finally {
+        lan?.close()
+    }
 }
 
 private fun defaultStore(): SessionStore {
@@ -48,6 +58,7 @@ fun Application.module(
     store: SessionStore = defaultStore(),
     iceServers: JsonArray = iceServersFromEnv(),
     rmiPorts: RmiPorts? = null,
+    connectionInfo: (() -> JsonObject)? = null,
 ) {
     val webDir = File(System.getenv("WEB_DIR") ?: "../web").absoluteFile
     log.info("Thư mục web: $webDir")
@@ -77,6 +88,9 @@ fun Application.module(
 
     routing {
         get("/health") { call.respondText("ok") }
+        if (connectionInfo != null) get("/connection-info") {
+            call.respondText(connectionInfo().toString(), ContentType.Application.Json)
+        }
         coordinator.install(this)
         staticFiles("/", webDir)
     }

@@ -7,6 +7,7 @@ import java.rmi.RemoteException;
 public interface SessionControl extends Remote {
     String BINDING = "PocketDockSessions";
     SessionTicket createSession() throws RemoteException;
+    void registerCallback(String sessionId, String controlToken, SessionCallback callback) throws RemoteException;
     boolean approve(String sessionId, String controlToken) throws RemoteException;
     void reject(String sessionId, String controlToken) throws RemoteException;
     void endSession(String sessionId, String controlToken) throws RemoteException;

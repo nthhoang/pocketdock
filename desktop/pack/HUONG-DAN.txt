@@ -1,24 +1,37 @@
-PocketDock - hướng dẫn chạy nhanh trên Windows
+PocketDock - chạy Windows với server Linux
 
-1. Cần có sẵn
-- Máy tính Windows 10/11 có kết nối Internet (để tạo địa chỉ HTTPS cho điện thoại).
-- Điện thoại dùng Safari hoặc Chrome, cùng mạng Wi-Fi với máy tính.
-- Muốn đưa webcam và micro của điện thoại vào Zoom hoặc Teams: cài OBS Studio (có OBS Virtual Camera) và VB-Cable.
+1. Trên Linux
+- Cần JDK 21 và cloudflared.
+- Từ thư mục project chạy: ./chay-server.sh
+- Server tự chọn IP LAN, bật RMI và HTTPS. Giữ terminal này mở.
 
-2. Chạy
-- Bấm đúp Chay-PocketDock.bat.
-- Lần đầu chương trình tự tải cloudflared (công cụ tạo địa chỉ HTTPS) về thư mục .pocketdock\tools trong thư mục người dùng, có thể mất vài phút tùy mạng.
-- Máy chủ và desktop trao đổi quản lý phiên qua Java RMI trên cùng máy (cổng 1099, 1100); cần để hai cổng này trống. Không cần mở các cổng này trên bộ định tuyến.
-- Chờ cửa sổ PocketDock hiện mã QR, quét bằng điện thoại, rồi bấm "Cho phép" trên máy tính.
-- Đóng cửa sổ PocketDock thì máy chủ và đường hầm cũng tự tắt.
+2. Trên Windows
+- Giải nén toàn bộ gói tải từ Actions, giữ nguyên các thư mục đi kèm.
+- Mở PocketDock.exe hoặc Chay-PocketDock.bat.
+- Nhập IP Linux in trong terminal server.
+- Lần đầu bấm "Cho phép kết nối trong mạng nội bộ" và chấp nhận hộp thoại Windows.
+- Bấm "Kết nối". Không cần cài Java, tìm IP Windows hay chép URL HTTPS.
+- Điện thoại quét QR, trên Windows bấm "Cho phép".
+- Địa chỉ server được nhớ cho lần sau. Nếu Linux khởi động lại, mở lại app để lấy HTTPS mới.
 
-3. Nếu Windows hiện cảnh báo SmartScreen
-Bấm "Thông tin thêm" rồi "Vẫn chạy". Bản này chưa được ký số.
+3. Chạy mọi thứ trên cùng một máy Windows
+- Dùng Chay-Cung-May.bat. Chế độ này tự bật server và cloudflared đi kèm.
+- Lần đầu có thể cần đợi tải cloudflared. Đóng app thì server và đường hầm cùng tắt.
 
-4. Kiểm tra máy trước khi dùng
-- Mở cửa sổ dòng lệnh trong thư mục này và chạy: PocketDock.exe --selftest
-- Kết quả được ghi vào ketqua\selftest.txt.
-- Trong ứng dụng có nút "Xuất báo cáo lỗi" để lưu báo cáo gửi cho người hỗ trợ.
+4. Điều kiện mạng
+- Windows, Linux, điện thoại cùng LAN/Wi-Fi, không bị cách ly thiết bị.
+- Linux cần Internet để tạo HTTPS cho điện thoại.
+- Nếu firewall Linux bật, cho phép TCP 8081, 1099, 1100 từ Windows.
+- Nút cấu hình mạng Windows chỉ mở callback TCP 1101 và UDP cho PocketDock.exe từ cùng subnet.
+- Dùng mạng LAN tin cậy; không mở các cổng RMI trực tiếp ra Internet.
+- Bản chưa ký số có thể hiện SmartScreen; kiểm tra nguồn tải là repository PocketDock của bạn.
 
-5. Nhật ký
-Các file nhật ký nằm trong thư mục ketqua: m4-nhat-ky.txt (ứng dụng), may-chu.log (máy chủ), duong-ham.log (cloudflared).
+5. Webcam và micro trong ứng dụng họp
+- Cần OBS Virtual Camera và VB-Cable khi muốn dùng trong Zoom/Teams.
+- Chương trình lấy âm thanh máy tính đã đóng gói sẵn.
+
+6. Kiểm tra và nhật ký
+- Trong app bấm "Kiểm tra hệ thống" hoặc "Xuất báo cáo lỗi".
+- Nhật ký Windows nằm trong ketqua/m4-nhat-ky.txt ở thư mục chạy.
+- Nhật ký cloudflared trên Linux nằm trong server/ketqua/duong-ham.log.
+- Sau khi đăng nhập/ghép nối, các dòng "RMI callback" cho biết server đã gọi ngược về Windows.

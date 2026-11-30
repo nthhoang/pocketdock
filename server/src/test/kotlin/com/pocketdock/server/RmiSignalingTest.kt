@@ -3,6 +3,8 @@ package com.pocketdock.server
 import com.pocketdock.rmi.LoopbackSockets
 import com.pocketdock.rmi.SessionControl
 import com.pocketdock.rmi.SessionTicket
+import com.pocketdock.rmi.SessionCallback
+import com.pocketdock.rmi.EndpointSockets
 import io.ktor.server.application.install
 import io.ktor.server.engine.embeddedServer
 import io.ktor.server.netty.Netty
@@ -18,9 +20,15 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.WebSocket
 import java.rmi.registry.LocateRegistry
+import java.rmi.server.UnicastRemoteObject
+import java.rmi.RemoteException
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.util.Collections
 import java.time.Duration
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
 
 /** Exercises the actual RMI registry/stub and WebSocket endpoints against one shared coordinator. */
 class RmiSignalingTest {
@@ -62,6 +70,135 @@ class RmiSignalingTest {
         phone.send("join", "sessionId" to created.text("sessionId"), "token" to created.text("token"))
         phone.receive("waiting_approval")
         return phone
+    }
+
+    private class Callback : SessionCallback, AutoCloseable {
+        val states = LinkedBlockingQueue<String>()
+        val joins = LinkedBlockingQueue<String>()
+        var onState: (String) -> Unit = {}
+        var onJoin: () -> Unit = {}
+        private var exported = false
+        fun export(host: String = "127.0.0.1"): SessionCallback {
+            val sockets = EndpointSockets(host, host)
+            val stub = UnicastRemoteObject.exportObject(this, 0, sockets, sockets) as SessionCallback
+            exported = true
+            return stub
+        }
+        override fun onJoinRequested(sessionId: String, device: String) {
+            onJoin()
+            joins.add(device)
+        }
+        override fun onStateChanged(sessionId: String, state: String) {
+            onState(state)
+            states.add(state)
+        }
+        override fun close() {
+            if (exported) { UnicastRemoteObject.unexportObject(this, true); exported = false }
+        }
+    }
+
+    @Test
+    fun joinAndStateChangesUseActualRmiCallbackAndAllowReentrantCalls() {
+        val ticket = control.createSession()
+        Callback().use { callback ->
+            callback.onState = { state ->
+                if (state == "WAITING") assertEquals("WAITING", control.status(ticket.sessionId(), ticket.controlToken()))
+            }
+            control.registerCallback(ticket.sessionId(), ticket.controlToken(), callback.export())
+            assertEquals("WAITING", callback.states.poll(2, TimeUnit.SECONDS))
+            val (desktop, created) = attach(ticket)
+            val phone = join(created)
+            assertEquals("Thiết bị không rõ", callback.joins.poll(2, TimeUnit.SECONDS))
+            assertEquals("PENDING_APPROVAL", callback.states.poll(2, TimeUnit.SECONDS))
+            // The WS receive helper fails on unexpected messages: no duplicate join_request is sent there.
+            desktop.send("ping")
+            desktop.receive("pong")
+            assertTrue(control.approve(ticket.sessionId(), ticket.controlToken()))
+            phone.receive("joined")
+            desktop.receive("resume_info")
+            assertEquals("CONNECTED", callback.states.poll(2, TimeUnit.SECONDS))
+            control.endSession(ticket.sessionId(), ticket.controlToken())
+            phone.receive("bye")
+            assertEquals("ENDED", callback.states.poll(2, TimeUnit.SECONDS))
+        }
+    }
+
+    @Test
+    fun callbackRegistrationRequiresManagementToken() {
+        val ticket = control.createSession()
+        Callback().use { callback ->
+            val stub = callback.export()
+            assertThrows(Exception::class.java) { control.registerCallback(ticket.sessionId(), "wrong", stub) }
+            assertTrue(callback.states.isEmpty())
+            control.endSession(ticket.sessionId(), ticket.controlToken())
+        }
+    }
+
+    @Test
+    fun disconnectedCallbackEndsRoomAndReportsFailureInsteadOfLeavingPhoneWaiting() {
+        val ticket = control.createSession()
+        Callback().use { callback ->
+            control.registerCallback(ticket.sessionId(), ticket.controlToken(), callback.export())
+            val (desktop, created) = attach(ticket)
+            callback.close()
+            val phone = join(created)
+            desktop.receive("rmi_callback_failed")
+            assertEquals("rmi_callback_failed", phone.receive("bye").text("reason"))
+            assertThrows(Exception::class.java) { control.status(ticket.sessionId(), ticket.controlToken()) }
+        }
+    }
+
+    @Test
+    fun slowOrReplacedCallbackCannotBlockManagementOrDeleteReplacementRegistration() {
+        val ticket = control.createSession()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        Callback().use { old -> Callback().use { replacement ->
+            old.onJoin = {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                throw RemoteException("old callback failed")
+            }
+            control.registerCallback(ticket.sessionId(), ticket.controlToken(), old.export())
+            val (desktop, created) = attach(ticket)
+            val phone = join(created)
+            try {
+                assertTrue(entered.await(2, TimeUnit.SECONDS))
+                assertEquals("PENDING_APPROVAL", control.status(ticket.sessionId(), ticket.controlToken()))
+                control.registerCallback(ticket.sessionId(), ticket.controlToken(), replacement.export())
+                release.countDown()
+                assertTrue(control.approve(ticket.sessionId(), ticket.controlToken()))
+                phone.receive("joined")
+                desktop.receive("resume_info")
+                assertEquals("PENDING_APPROVAL", replacement.states.poll(2, TimeUnit.SECONDS))
+                assertEquals("CONNECTED", replacement.states.poll(2, TimeUnit.SECONDS))
+                assertEquals("CONNECTED", control.status(ticket.sessionId(), ticket.controlToken()))
+                control.endSession(ticket.sessionId(), ticket.controlToken())
+                phone.receive("bye")
+            } finally { release.countDown() }
+        } }
+    }
+
+    @Test
+    fun registryServiceAndCallbackCanUseANonLoopbackAddress() {
+        val address = Collections.list(NetworkInterface.getNetworkInterfaces())
+            .flatMap { Collections.list(it.inetAddresses) }
+            .firstOrNull { it is Inet4Address && !it.isLoopbackAddress && it.isSiteLocalAddress }
+        org.junit.jupiter.api.Assumptions.assumeTrue(address != null, "No LAN IPv4 interface available")
+        val host = address!!.hostAddress
+        val networkPorts = RmiPorts(freePort(), freePort(), host, host)
+        RmiServer(coordinator, networkPorts).use {
+            val network = LocateRegistry.getRegistry(host, networkPorts.registry, EndpointSockets(host, host))
+                .lookup(SessionControl.BINDING) as SessionControl
+            val ticket = network.createSession()
+            Callback().use { callback ->
+                network.registerCallback(ticket.sessionId(), ticket.controlToken(), callback.export(host))
+                assertEquals("WAITING", callback.states.poll(2, TimeUnit.SECONDS))
+                assertEquals("WAITING", network.status(ticket.sessionId(), ticket.controlToken()))
+                network.endSession(ticket.sessionId(), ticket.controlToken())
+                assertEquals("ENDED", callback.states.poll(2, TimeUnit.SECONDS))
+            }
+        }
     }
 
     @Test

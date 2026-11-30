@@ -67,7 +67,9 @@ public final class SignalingClient implements WebSocket.Listener {
             commands.execute(() -> {
                 if (ended.get()) return;
                 try {
-                    JsonObject outgoing = commands.prepare(copy);
+                    JsonObject outgoing = commands.prepare(copy, message -> {
+                        if (!ended.get()) handler.onMessage(message);
+                    });
                     if (outgoing != null && !ended.get()) sendText(outgoing.toString());
                 } catch (Exception error) {
                     fail(error);
@@ -138,6 +140,11 @@ public final class SignalingClient implements WebSocket.Listener {
             try {
                 JsonObject message = JsonParser.parseString(text).getAsJsonObject();
                 String type = message.has("type") ? message.get("type").getAsString() : "";
+                if (type.equals("rmi_callback_failed")) {
+                    handler.onMessage(message);
+                    fail(new java.rmi.RemoteException("May chu khong goi duoc RMI callback. Kiem tra IP va cong callback cua desktop."));
+                    return null;
+                }
                 if (type.equals("session_created") || type.equals("resumed")
                         || type.equals("resume_rejected") || type.equals("control_rejected")) finishHandshake();
                 if (!ended.get()) handler.onMessage(message);

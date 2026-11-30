@@ -74,6 +74,21 @@ class SignalingClientTest {
         }
     }
 
+    @Test void callbackFailureTellsUiThatRoomWasDeletedBeforeReportingConnectionError() {
+        Handler handler = new Handler();
+        Socket socket = new Socket();
+        try (SessionCommands commands = new SessionCommands(new Control())) {
+            SignalingClient client = new SignalingClient(handler, commands);
+            try {
+                client.onOpen(socket);
+                client.onText(socket, "{\"type\":\"rmi_callback_failed\"}", true);
+                assertEquals("rmi_callback_failed", handler.lastMessage);
+                assertEquals(1, handler.errors);
+                assertTrue(socket.aborted);
+            } finally { client.close(); }
+        }
+    }
+
     private static JsonObject message(String type) {
         JsonObject m = new JsonObject(); m.addProperty("type", type); return m;
     }
@@ -81,12 +96,14 @@ class SignalingClientTest {
         final CountDownLatch terminal = new CountDownLatch(1);
         volatile int errors;
         volatile int closes;
+        volatile String lastMessage;
         @Override public void onOpen() {}
-        @Override public void onMessage(JsonObject m) {}
+        @Override public void onMessage(JsonObject m) { lastMessage = m.get("type").getAsString(); }
         @Override public void onClosed(String reason) { closes++; terminal.countDown(); }
         @Override public void onError(Throwable error) { errors++; terminal.countDown(); }
     }
     static class Control implements SessionControl {
+        @Override public void registerCallback(String id, String token, com.pocketdock.rmi.SessionCallback callback) {}
         @Override public SessionTicket createSession() { return new SessionTicket("id", "owner"); }
         @Override public boolean approve(String id, String token) { return true; }
         @Override public void reject(String id, String token) {}
