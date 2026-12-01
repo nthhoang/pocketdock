@@ -17,7 +17,15 @@
 
   <section id="media" hidden>
     <h2>Từ máy tính sang điện thoại</h2>
-    <video id="screen" playsinline autoplay muted></video>
+    <div id="screen-viewer" aria-label="Màn hình máy tính">
+      <div id="screen-stage">
+        <video id="screen" playsinline autoplay muted></video>
+        <button id="screen-close" type="button" aria-label="Thu nhỏ màn hình máy tính">Thu nhỏ ✕</button>
+      </div>
+    </div>
+    <div class="row">
+      <button id="screen-expand" type="button" aria-controls="screen-viewer" aria-expanded="false">⛶ Phóng to màn hình</button>
+    </div>
     <div class="row">
       <button id="unmute" type="button">Bật tiếng</button>
       <button id="ping" type="button">Gửi ping</button>

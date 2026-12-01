@@ -15,6 +15,8 @@ Nhiều khi ta có sẵn một chiếc điện thoại hoặc máy tính bảng 
 
 Máy tính mở ứng dụng và hiện một mã QR. Điện thoại quét mã bằng trình duyệt (Safari hoặc Chrome), người dùng trên máy tính chọn "Cho phép", sau đó hình và tiếng được truyền trực tiếp giữa hai thiết bị bằng WebRTC (mô hình P2P). Máy chủ chỉ giúp hai bên tìm thấy nhau lúc bắt đầu.
 
+Trên điện thoại, bấm **Phóng to màn hình** để xem hình laptop ở chế độ ngang, tận dụng tối đa màn hình mà không cắt hình. Bấm **Thu nhỏ ✕** để quay lại. Trình duyệt hỗ trợ sẽ mở toàn màn hình và khóa hướng ngang; nếu không hỗ trợ hoặc từ chối, trang phủ vùng hiển thị và tự xoay khung xem khi điện thoại đang dựng dọc. Chế độ dự phòng vẫn giữ điều khiển bằng chạm, nhưng thanh địa chỉ có thể còn hiển thị. Khi thu nhỏ hoặc kết thúc phiên, trang nhả khóa hướng màn hình.
+
 Để đưa webcam và micro của điện thoại vào các ứng dụng họp như Zoom hoặc Teams, đồ án dùng hai phần mềm có sẵn là OBS Virtual Camera và VB-Cable, không tự viết trình điều khiển.
 
 ## Phạm vi

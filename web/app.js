@@ -111,11 +111,107 @@
     return pc && pc.connectionState === 'connected';
   }
 
-  // ---------- chạm lên hình màn hình: gửi tọa độ chuẩn hóa 0 đến 1 ----------
+  // ---------- màn hình máy tính ----------
 
   const screenEl = $('screen');
+  const screenViewer = $('screen-viewer');
+  let screenExpanded = false;
+  let screenRotated = false;
+  let screenViewVersion = 0;
+  let nativeScreenFullscreen = false;
   const activePointers = new Map();
   let lastMoveAt = 0;
+
+  // ---------- phóng to màn hình máy tính ----------
+
+  function fullscreenElement() {
+    return document.fullscreenElement || document.webkitFullscreenElement;
+  }
+
+  function unlockScreenOrientation() {
+    try { window.screen?.orientation?.unlock?.(); } catch (e) { /* hệ điều hành tự quản lý hướng */ }
+  }
+
+  function layoutScreenViewer() {
+    if (!screenExpanded) return;
+    const width = screenViewer.clientWidth;
+    const height = screenViewer.clientHeight;
+    screenRotated = height > width;
+    screenViewer.style.setProperty('--viewer-width', width + 'px');
+    screenViewer.style.setProperty('--viewer-height', height + 'px');
+    screenViewer.classList.toggle('rotated', screenRotated);
+  }
+
+  async function exitScreenViewer() {
+    if (!screenExpanded) return;
+    screenExpanded = false;
+    screenRotated = false;
+    ++screenViewVersion;
+    nativeScreenFullscreen = false;
+    screenViewer.classList.remove('expanded', 'rotated');
+    document.body.classList.remove('screen-expanded');
+    $('screen-expand').setAttribute('aria-expanded', 'false');
+    unlockScreenOrientation();
+    if (fullscreenElement() === screenViewer) {
+      try {
+        const exit = document.exitFullscreen || document.webkitExitFullscreen;
+        await exit.call(document);
+      } catch (e) { /* vẫn trở lại bố cục thường nếu trình duyệt đã tự thoát */ }
+    }
+    if (!screenExpanded) $('screen-expand').focus({ preventScroll: true });
+  }
+
+  async function expandScreenViewer() {
+    if (screenExpanded) return;
+    screenExpanded = true;
+    const version = ++screenViewVersion;
+    screenViewer.classList.add('expanded');
+    document.body.classList.add('screen-expanded');
+    $('screen-expand').setAttribute('aria-expanded', 'true');
+    layoutScreenViewer();
+    $('screen-close').focus({ preventScroll: true });
+    // Phóng to container để vẫn có nút thu nhỏ và điều khiển bằng chạm.
+    // iPhone không hỗ trợ thì giữ chế độ phủ viewport, tự xoay bằng CSS.
+    const request = screenViewer.requestFullscreen || screenViewer.webkitRequestFullscreen;
+    if (!request) return;
+    try {
+      await request.call(screenViewer);
+      if (version !== screenViewVersion) {
+        if (!screenExpanded && fullscreenElement() === screenViewer) {
+          const exit = document.exitFullscreen || document.webkitExitFullscreen;
+          await exit.call(document);
+        }
+        return;
+      }
+      nativeScreenFullscreen = fullscreenElement() === screenViewer;
+      if (!nativeScreenFullscreen) return;
+      try {
+        await window.screen?.orientation?.lock?.('landscape');
+      } catch (e) { /* vẫn tự xoay khung xem khi không khóa được hướng */ }
+      if (!screenExpanded) unlockScreenOrientation();
+      layoutScreenViewer();
+    } catch (e) {
+      // Fullscreen bị từ chối: chế độ phủ viewport vẫn dùng được.
+    }
+  }
+
+  $('screen-expand').addEventListener('click', expandScreenViewer);
+  $('screen-close').addEventListener('click', exitScreenViewer);
+  window.addEventListener('resize', layoutScreenViewer);
+  window.visualViewport?.addEventListener('resize', layoutScreenViewer);
+  if (typeof ResizeObserver !== 'undefined') new ResizeObserver(layoutScreenViewer).observe(screenViewer);
+  for (const event of ['fullscreenchange', 'webkitfullscreenchange']) {
+    document.addEventListener(event, () => {
+      if (fullscreenElement() === screenViewer && screenExpanded) nativeScreenFullscreen = true;
+      else if (nativeScreenFullscreen) exitScreenViewer();
+      layoutScreenViewer();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && screenExpanded) exitScreenViewer();
+  });
+
+  // ---------- chạm lên hình màn hình: gửi tọa độ chuẩn hóa 0 đến 1 ----------
 
   // Vùng hình thật sự được vẽ trong khung video (video để object-fit: contain nên có thể có viền đen)
   function contentRect() {
@@ -123,17 +219,20 @@
     const vw = screenEl.videoWidth;
     const vh = screenEl.videoHeight;
     if (!vw || !vh) return r;
-    const scale = Math.min(r.width / vw, r.height / vh);
+    const scale = screenRotated ? Math.min(r.height / vw, r.width / vh) : Math.min(r.width / vw, r.height / vh);
     const w = vw * scale;
     const h = vh * scale;
+    if (screenRotated) {
+      return { left: r.left + (r.width - h) / 2, top: r.top + (r.height - w) / 2, width: h, height: w };
+    }
     return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
   }
 
   function sendTouch(action, e) {
     const c = contentRect();
     if (!c.width || !c.height) return;
-    const x = (e.clientX - c.left) / c.width;
-    const y = (e.clientY - c.top) / c.height;
+    const x = screenRotated ? (e.clientY - c.top) / c.height : (e.clientX - c.left) / c.width;
+    const y = screenRotated ? 1 - (e.clientX - c.left) / c.width : (e.clientY - c.top) / c.height;
     if (action === 'down' && (x < 0 || x > 1 || y < 0 || y > 1)) return; // chạm vào viền đen thì bỏ qua
     const clamp = (v) => Math.min(1, Math.max(0, v));
     sendControl({ t: 'touch', a: action, id: e.pointerId, x: +clamp(x).toFixed(4), y: +clamp(y).toFixed(4) });
@@ -525,6 +624,7 @@
   });
 
   function closePeer() {
+    exitScreenViewer();
     if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
     if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
     if (camTrack) { camTrack.onended = null; camTrack.stop(); camTrack = null; }
