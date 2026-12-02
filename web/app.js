@@ -124,6 +124,8 @@
   let nativeScreenFullscreen = false;
   const activePointers = new Map();
   let lastMoveAt = 0;
+  let viewerWidth = 0;
+  let viewerHeight = 0;
 
   // ---------- phóng to màn hình máy tính ----------
 
@@ -137,9 +139,20 @@
 
   function layoutScreenViewer() {
     if (!screenExpanded) return;
+    // A fallback viewer must follow the visible viewport, including Safari's
+    // browser bars and zoom/pan, rather than assuming 100dvh is the visible area.
+    const viewport = fullscreenElement() === screenViewer ? null : window.visualViewport;
+    screenViewer.style.setProperty('--expanded-left', (viewport?.offsetLeft || 0) + 'px');
+    screenViewer.style.setProperty('--expanded-top', (viewport?.offsetTop || 0) + 'px');
+    screenViewer.style.setProperty('--expanded-width', viewport?.width ? viewport.width + 'px' : '100%');
+    screenViewer.style.setProperty('--expanded-height', viewport?.height ? viewport.height + 'px' : '100dvh');
     const width = screenViewer.clientWidth;
     const height = screenViewer.clientHeight;
-    screenRotated = height > width;
+    const rotated = height > width;
+    if (rotated !== screenRotated || width !== viewerWidth || height !== viewerHeight) releaseScreenPointers();
+    viewerWidth = width;
+    viewerHeight = height;
+    screenRotated = rotated;
     screenViewer.style.setProperty('--viewer-width', width + 'px');
     screenViewer.style.setProperty('--viewer-height', height + 'px');
     screenViewer.classList.toggle('rotated', screenRotated);
@@ -147,6 +160,7 @@
 
   async function exitScreenViewer() {
     if (!screenExpanded) return;
+    releaseScreenPointers();
     screenExpanded = false;
     screenRotated = false;
     ++screenViewVersion;
@@ -202,6 +216,9 @@
   $('screen-close').addEventListener('click', exitScreenViewer);
   window.addEventListener('resize', layoutScreenViewer);
   window.visualViewport?.addEventListener('resize', layoutScreenViewer);
+  window.visualViewport?.addEventListener('scroll', layoutScreenViewer);
+  screenEl.addEventListener('loadedmetadata', layoutScreenViewer);
+  screenEl.addEventListener('resize', layoutScreenViewer);
   if (typeof ResizeObserver !== 'undefined') new ResizeObserver(layoutScreenViewer).observe(screenViewer);
   for (const event of ['fullscreenchange', 'webkitfullscreenchange']) {
     document.addEventListener(event, () => {
@@ -216,52 +233,87 @@
 
   // ---------- chạm lên hình màn hình: gửi tọa độ chuẩn hóa 0 đến 1 ----------
 
-  // Vùng hình thật sự được vẽ trong khung video (video để object-fit: contain nên có thể có viền đen)
-  function contentRect() {
+  function screenPoint(e) {
     const r = screenEl.getBoundingClientRect();
+    const width = screenRotated ? r.height : r.width;
+    const height = screenRotated ? r.width : r.height;
     const vw = screenEl.videoWidth;
     const vh = screenEl.videoHeight;
-    if (!vw || !vh) return r;
-    const scale = screenRotated ? Math.min(r.height / vw, r.width / vh) : Math.min(r.width / vw, r.height / vh);
-    const w = vw * scale;
-    const h = vh * scale;
-    if (screenRotated) {
-      return { left: r.left + (r.width - h) / 2, top: r.top + (r.height - w) / 2, width: h, height: w };
+    if (!(width > 0 && height > 0 && vw > 0 && vh > 0)) return null;
+
+    // offsetX/Y are in the video's own CSS coordinates, before ancestor
+    // transforms. Do not rotate them again or mix their origin with clientY.
+    // https://drafts.csswg.org/cssom-view/#dom-mouseevent-offsetx
+    let px, py;
+    if (e.target === screenEl && Number.isFinite(e.offsetX) && Number.isFinite(e.offsetY)) {
+      px = e.offsetX;
+      py = e.offsetY;
+    } else {
+      // Compatibility for events without element-local coordinates.
+      px = screenRotated ? e.clientY - r.top : e.clientX - r.left;
+      py = screenRotated ? r.left + r.width - e.clientX : e.clientY - r.top;
     }
-    return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
+    const scale = Math.min(width / vw, height / vh);
+    const contentWidth = vw * scale;
+    const contentHeight = vh * scale;
+    const x = (px - (width - contentWidth) / 2) / contentWidth;
+    const y = (py - (height - contentHeight) / 2) / contentHeight;
+    return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
   }
 
   function sendTouch(action, e) {
-    const c = contentRect();
-    if (!c.width || !c.height) return;
-    const x = screenRotated ? (e.clientY - c.top) / c.height : (e.clientX - c.left) / c.width;
-    const y = screenRotated ? 1 - (e.clientX - c.left) / c.width : (e.clientY - c.top) / c.height;
-    if (action === 'down' && (x < 0 || x > 1 || y < 0 || y > 1)) return; // chạm vào viền đen thì bỏ qua
-    const clamp = (v) => Math.min(1, Math.max(0, v));
-    sendControl({ t: 'touch', a: action, id: e.pointerId, x: +clamp(x).toFixed(4), y: +clamp(y).toFixed(4) });
+    const point = screenPoint(e);
+    const epsilon = 1e-7; // keep the exact image edge despite floating point rounding
+    if (!point || (action === 'down' && (point.x < -epsilon || point.x > 1 + epsilon
+        || point.y < -epsilon || point.y > 1 + epsilon))) return false;
+    const clamp = (v) => +Math.min(1, Math.max(0, v)).toFixed(4);
+    const position = { x: clamp(point.x), y: clamp(point.y) };
+    if (!sendControl({ t: 'touch', a: action, id: e.pointerId, ...position })) return false;
+    if (action !== 'up') activePointers.set(e.pointerId, position);
+    return true;
+  }
+
+  function releaseScreenPointers() {
+    for (const [id, position] of activePointers) {
+      activePointers.delete(id);
+      sendControl({ t: 'touch', a: 'up', id, ...position });
+      try { screenEl.releasePointerCapture(id); } catch (e) { /* already released */ }
+    }
+    activePointers.clear();
   }
 
   screenEl.addEventListener('pointerdown', (e) => {
-    activePointers.set(e.pointerId, true);
-    try { screenEl.setPointerCapture(e.pointerId); } catch (err) { /* bỏ qua */ }
-    sendTouch('down', e);
     e.preventDefault();
+    // Black bars must never start a gesture or send an unmatched move/up.
+    if (!sendTouch('down', e)) return;
+    lastMoveAt = 0;
+    try { screenEl.setPointerCapture(e.pointerId); } catch (err) { /* bỏ qua */ }
   });
   screenEl.addEventListener('pointermove', (e) => {
     if (!activePointers.has(e.pointerId)) return;
     const now = performance.now();
-    if (now - lastMoveAt < 16) return; // tối đa khoảng 60 tin mỗi giây
+    if (now - lastMoveAt < 16) return;
     lastMoveAt = now;
     sendTouch('move', e);
     e.preventDefault();
   });
   const endTouch = (e) => {
-    if (!activePointers.delete(e.pointerId)) return;
-    sendTouch('up', e);
+    const last = activePointers.get(e.pointerId);
+    if (!last) return;
+    if (e.type === 'pointercancel' || !sendTouch('up', e)) {
+      sendControl({ t: 'touch', a: 'up', id: e.pointerId, ...last });
+    }
+    activePointers.delete(e.pointerId);
     e.preventDefault();
   };
   screenEl.addEventListener('pointerup', endTouch);
   screenEl.addEventListener('pointercancel', endTouch);
+  screenEl.addEventListener('lostpointercapture', (e) => {
+    const last = activePointers.get(e.pointerId);
+    if (last) sendControl({ t: 'touch', a: 'up', id: e.pointerId, ...last });
+    activePointers.delete(e.pointerId);
+  });
+  window.addEventListener('blur', releaseScreenPointers);
 
   function refresh() {
     const connected = isConnected();
@@ -574,6 +626,7 @@
 
   document.addEventListener('visibilitychange', async () => {
     if (document.visibilityState === 'hidden') {
+      releaseScreenPointers();
       hiddenAt = Date.now();
       // Gửi được hay không còn tùy trình duyệt kịp tạm dừng chưa
       sendControl({ t: 'ev', ev: 'hidden' });
@@ -681,6 +734,7 @@
   });
 
   function closePeer() {
+    releaseScreenPointers();
     ++soundVersion;
     soundPending = false;
     systemAudioSending = null;
@@ -885,6 +939,7 @@
   // Máy tính yêu cầu dựng lại kết nối trực tiếp (giữ nguyên phòng và yêu cầu bật webcam, micro)
   function restartPeer() {
     log('Máy tính yêu cầu dựng lại kết nối trực tiếp');
+    releaseScreenPointers();
     ++soundVersion;
     soundPending = false;
     systemAudioSending = null;

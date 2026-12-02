@@ -15,7 +15,7 @@ Nhiều khi ta có sẵn một chiếc điện thoại hoặc máy tính bảng 
 
 Máy tính mở ứng dụng và hiện một mã QR. Điện thoại quét mã bằng trình duyệt (Safari hoặc Chrome), người dùng trên máy tính chọn "Cho phép", sau đó hình và tiếng được truyền trực tiếp giữa hai thiết bị bằng WebRTC (mô hình P2P). Máy chủ chỉ giúp hai bên tìm thấy nhau lúc bắt đầu.
 
-Trên điện thoại, bấm **Phóng to màn hình** để xem hình laptop ở chế độ ngang, tận dụng tối đa màn hình mà không cắt hình. Bấm **Thu nhỏ ✕** để quay lại. Trình duyệt hỗ trợ sẽ mở toàn màn hình và khóa hướng ngang; nếu không hỗ trợ hoặc từ chối, trang phủ vùng hiển thị và tự xoay khung xem khi điện thoại đang dựng dọc. Chế độ dự phòng vẫn giữ điều khiển bằng chạm, nhưng thanh địa chỉ có thể còn hiển thị. Khi thu nhỏ hoặc kết thúc phiên, trang nhả khóa hướng màn hình.
+Trên điện thoại, bấm **Phóng to màn hình** để xem hình laptop ở chế độ ngang, tận dụng tối đa màn hình mà không cắt hình. Bấm nút **×** nhỏ ở góc trên trái để quay lại. Trình duyệt hỗ trợ sẽ mở toàn màn hình và khóa hướng ngang; nếu không hỗ trợ hoặc từ chối, trang phủ vùng hiển thị và tự xoay khung xem khi điện thoại đang dựng dọc. Chế độ dự phòng vẫn giữ điều khiển bằng chạm, nhưng thanh địa chỉ có thể còn hiển thị. Khi thu nhỏ hoặc kết thúc phiên, trang nhả khóa hướng màn hình. Tọa độ chạm được tính trên vùng hình thực tế và bỏ qua viền đen; khi xoay khung hoặc mất thao tác chạm, ứng dụng thả chuột để tránh kẹt kéo.
 
 Âm thanh có hai điều khiển độc lập:
 
@@ -23,6 +23,8 @@ Trên điện thoại, bấm **Phóng to màn hình** để xem hình laptop ở
 - **Trên điện thoại:** bấm **Bật tiếng / Tắt tiếng** để bật hoặc tắt loa của trang điều khiển. Điện thoại bắt đầu ở trạng thái tắt tiếng theo quy định tự phát của trình duyệt. Nếu máy tính ngừng truyền, trang sẽ hiển thị thông báo tương ứng.
 
 Hai nút này không tắt micro điện thoại, webcam hay màn hình. Phần **Chi tiết kết nối** chứa trạng thái đường truyền, kiểm tra độ trễ và nhật ký khi cần chẩn đoán.
+
+Khung xem webcam trên máy tính áp dụng thông tin xoay của từng khung hình WebRTC, giữ đúng hướng khi điện thoại dựng dọc hoặc xoay ngang. Tùy chọn **Lật ngang** lật hình sau khi đã chỉnh hướng.
 
 Để đưa webcam và micro của điện thoại vào các ứng dụng họp như Zoom hoặc Teams, đồ án dùng hai phần mềm có sẵn là OBS Virtual Camera và VB-Cable, không tự viết trình điều khiển.
 

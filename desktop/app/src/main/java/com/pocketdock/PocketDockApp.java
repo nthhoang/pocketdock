@@ -11,6 +11,8 @@ import javafx.geometry.Insets;
 import javafx.geometry.Rectangle2D;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
+import javafx.scene.Group;
+import javafx.beans.binding.Bindings;
 import javafx.scene.Scene;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
@@ -917,13 +919,21 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
         ImageView view = videoView.getNode();
         view.setPreserveRatio(true);
-        StackPane center = new StackPane(view);
+        // The group includes the rotated bounds in layout and mirrors the final
+        // upright picture horizontally, including portrait camera frames.
+        Group picture = new Group(view);
+        StackPane center = new StackPane(picture);
         center.setStyle("-fx-background-color: black;");
         center.setMinSize(0, 0);
-        view.fitWidthProperty().bind(center.widthProperty());
-        view.fitHeightProperty().bind(center.heightProperty());
+        var quarterTurn = Bindings.createBooleanBinding(
+                () -> Math.floorMod((int) view.getRotate(), 180) != 0, view.rotateProperty());
+        view.fitWidthProperty().bind(Bindings.when(quarterTurn)
+                .then(center.heightProperty()).otherwise(center.widthProperty()));
+        view.fitHeightProperty().bind(Bindings.when(quarterTurn)
+                .then(center.widthProperty()).otherwise(center.heightProperty()));
 
-        flipBox.selectedProperty().addListener((o, was, now) -> view.setScaleX(now ? -1 : 1));
+        picture.setScaleX(flipBox.isSelected() ? -1 : 1);
+        flipBox.selectedProperty().addListener((o, was, now) -> picture.setScaleX(now ? -1 : 1));
         muteButton.selectedProperty().addListener((o, was, now) -> {
             muteButton.setText(now ? "Bật lại tiếng micro điện thoại" : "Tắt tiếng micro điện thoại");
             setPhoneMicMuted(now);

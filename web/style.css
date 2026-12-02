@@ -39,7 +39,7 @@ h3 { font-size: 14px; font-weight: 600; margin: 0 0 2px; }
 .screen-hint { margin: 12px 0; }
 video { width: 100%; aspect-ratio: 16 / 9; background: #10161d; border-radius: 8px; display: block; object-fit: contain; }
 video.small { max-width: 100%; max-height: 240px; margin: 16px auto; }
-#screen { touch-action: none; }
+#screen { touch-action: none; border: 0; padding: 0; object-position: 50% 50%; }
 #screen-viewer { position: relative; }
 #screen-close { display: none; }
 .row { display: flex; gap: 10px; margin: 12px 0; }
@@ -67,11 +67,18 @@ summary span { display: block; font-size: 12px; color: var(--muted); font-weight
 footer { text-align: center; font-size: 11px; color: var(--muted); padding: 24px 0 4px; }
 footer span { margin: 0 7px; }
 body.screen-expanded { overflow: hidden; }
-#screen-viewer.expanded { position: fixed; inset: 0; z-index: 1000; width: 100%; height: 100%; height: 100dvh; background: #000; overflow: hidden; touch-action: none; }
+#screen-viewer.expanded { position: fixed; inset: auto; left: var(--expanded-left, 0px); top: var(--expanded-top, 0px); z-index: 1000; width: var(--expanded-width, 100%); height: var(--expanded-height, 100dvh); background: #000; overflow: hidden; touch-action: none; }
 #screen-viewer.expanded #screen-stage { position: absolute; left: 50%; top: 50%; width: 100%; height: 100%; transform: translate(-50%, -50%); }
 #screen-viewer.expanded.rotated #screen-stage { width: var(--viewer-height); height: var(--viewer-width); transform: translate(-50%, -50%) rotate(90deg); }
 #screen-viewer.expanded #screen { height: 100%; aspect-ratio: auto; border-radius: 0; }
-#screen-viewer.expanded #screen-close { display: block; position: absolute; top: max(12px, env(safe-area-inset-top), env(safe-area-inset-left), env(safe-area-inset-right)); right: max(12px, env(safe-area-inset-top), env(safe-area-inset-right), env(safe-area-inset-bottom)); min-height: 44px; background: rgba(25,25,25,.85); border-color: #666; color: white; }
+#screen-viewer.expanded #screen-close {
+  display: grid; place-items: center; position: absolute; z-index: 1;
+  top: max(8px, env(safe-area-inset-top)); left: max(8px, env(safe-area-inset-left));
+  width: 32px; height: 32px; min-width: 32px; min-height: 32px; padding: 0;
+  border: 1px solid #ffffff60; border-radius: 6px;
+  background: #10161db3; color: white; font-size: 24px; font-weight: 400; line-height: 1;
+}
+#screen-viewer.expanded #screen-close:hover { background: #10161de6; border-color: #ffffffa0; }
 @media (max-width: 700px) { #media { grid-template-columns: 1fr; gap: 16px; } .app-shell { padding-left: max(16px, env(safe-area-inset-left)); padding-right: max(16px, env(safe-area-inset-right)); } .app-header { padding: 22px 0 20px; } .panel { padding: 18px; } .screen-actions > button { flex: 1; } }
 @media (max-width: 360px) { .device-badge { display: none; } .control-row { gap: 8px; } .control-row .hint { font-size: 11px; } .camera-options { flex-wrap: wrap; } .camera-options .field { min-width: 150px; } .screen-actions { flex-wrap: wrap; } .screen-actions > button { flex-basis: 100%; } }
 @media (prefers-reduced-motion: reduce) { button { transition: none; } }

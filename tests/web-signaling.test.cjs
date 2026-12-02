@@ -17,6 +17,8 @@ function browser() {
       listeners.get(name).push(fn);
     };
     target.emit = async (name, event = {}) => {
+      event.target ||= target;
+      event.type ||= name;
       await Promise.all((listeners.get(name) || []).map((fn) => fn(event)));
     };
     return target;
@@ -34,7 +36,7 @@ function browser() {
     if (!elements.has(id)) elements.set(id, events({
       textContent: '', hidden: false, classList: classList(), attributes: {},
       muted: true, play: async () => {},
-      style: { setProperty() {} }, clientWidth: 390, clientHeight: 844,
+      style: { values: {}, setProperty(name, value) { this.values[name] = value; } }, clientWidth: 390, clientHeight: 844,
       setAttribute(name, value) { this.attributes[name] = value; },
       focus() {}, setPointerCapture() {},
     }));
@@ -272,8 +274,9 @@ test('touch coordinates follow the rotated video and ignore its black borders', 
   await b.element('screen-close').emit('click');
   video.getBoundingClientRect = () => ({ left: 20, top: 100, width: 320, height: 180 });
   await video.emit('pointerdown', { pointerId: 3, clientX: 100, clientY: 235, preventDefault() {} });
-  assert.equal(sent[1].x, 0.25);
-  assert.equal(sent[1].y, 0.75);
+  assert.equal(sent[1].a, 'up'); // leaving fullscreen releases the old touch
+  assert.equal(sent.at(-1).x, 0.25);
+  assert.equal(sent.at(-1).y, 0.75);
 });
 
 async function phoneWithAudio() {
@@ -389,4 +392,93 @@ test('a stale data channel cannot overwrite the new sender sound state', async (
   newChannel.onmessage({ data: JSON.stringify({ t: 'system-audio', on: false }) });
   oldChannel.onmessage({ data: JSON.stringify({ t: 'system-audio', on: true }) });
   assert.match(b.element('sound-status').textContent, /Máy tính đã tắt truyền/);
+});
+
+async function touchPhone() {
+  const b = browser();
+  b.sockets[0].open();
+  b.sockets[0].message({ type: 'joined', resumeToken: 'resume' });
+  await b.flush();
+  const sent = [];
+  b.peers[0].ondatachannel({ channel: { readyState: 'open', send: (data) => sent.push(JSON.parse(data)) } });
+  const video = b.element('screen');
+  video.videoWidth = 1920;
+  video.videoHeight = 1080;
+  return { b, video, sent };
+}
+
+for (const mode of ['small', 'expanded-landscape', 'expanded-rotated']) {
+  for (const ratio of [16 / 9, 16 / 10]) {
+    test(`local touch coordinates stay aligned across the entire ${mode} video at ${ratio}`, async () => {
+      const { b, video, sent } = await touchPhone();
+      video.videoWidth = 1600;
+      video.videoHeight = 1600 / ratio;
+      const rotated = mode === 'expanded-rotated';
+      const width = mode === 'small' ? 321.75 : 844;
+      const height = mode === 'small' ? 181 : 390;
+      video.getBoundingClientRect = () => ({ left: 17.5, top: 53.25,
+        width: rotated ? height : width, height: rotated ? width : height });
+      if (mode !== 'small') {
+        b.element('screen-viewer').clientWidth = rotated ? height : width;
+        b.element('screen-viewer').clientHeight = rotated ? width : height;
+        await b.element('screen-expand').emit('click');
+      }
+      const scale = Math.min(width / video.videoWidth, height / video.videoHeight);
+      const cw = video.videoWidth * scale;
+      const ch = video.videoHeight * scale;
+      for (const [x, y] of [[0, 0], [.1, .1], [.25, .75], [.5, .5], [.9, .9], [1, 1]]) {
+        const event = { pointerId: 1, offsetX: (width - cw) / 2 + x * cw,
+          offsetY: (height - ch) / 2 + y * ch,
+          // Deliberately different viewport origin; mapping must use video-local coordinates.
+          clientX: 900, clientY: 1000, preventDefault() {} };
+        await video.emit('pointerdown', event);
+        await video.emit('pointerup', { ...event });
+        assert.equal(sent.at(-2).x, x);
+        assert.equal(sent.at(-2).y, y);
+        assert.equal(sent.at(-1).a, 'up');
+      }
+    });
+  }
+}
+
+test('touching a black bar cannot begin a drag or send orphaned move/up events', async () => {
+  const { b, video, sent } = await touchPhone();
+  video.getBoundingClientRect = () => ({ left: 0, top: 0, width: 844, height: 390 });
+  const e = { pointerId: 2, offsetX: 10, offsetY: 195, preventDefault() {} };
+  await video.emit('pointerdown', e);
+  await b.advance(20);
+  await video.emit('pointermove', { ...e, offsetX: 400 });
+  await video.emit('pointerup', { ...e, offsetX: 400 });
+  assert.equal(sent.length, 0);
+});
+
+test('rotation and lost pointer capture release a pressed mouse exactly once', async () => {
+  const { b, video, sent } = await touchPhone();
+  video.getBoundingClientRect = () => ({ left: 0, top: 0, width: 390, height: 844 });
+  await b.element('screen-expand').emit('click');
+  await video.emit('pointerdown', { pointerId: 3, offsetX: 422, offsetY: 195, preventDefault() {} });
+  b.element('screen-viewer').clientWidth = 844;
+  b.element('screen-viewer').clientHeight = 390;
+  await b.window.emit('resize');
+  await video.emit('lostpointercapture', { pointerId: 3 });
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].a, 'down');
+  assert.equal(sent[1].a, 'up');
+  assert.equal(sent[1].x, sent[0].x);
+  assert.equal(sent[1].y, sent[0].y);
+});
+
+test('fallback fullscreen follows the visible viewport and native fullscreen drops its offset', async () => {
+  const b = browser();
+  b.window.visualViewport = { width: 390, height: 650, offsetLeft: 12, offsetTop: 47 };
+  const viewer = b.element('screen-viewer');
+  await b.element('screen-expand').emit('click');
+  assert.equal(viewer.style.values['--expanded-top'], '47px');
+  assert.equal(viewer.style.values['--expanded-left'], '12px');
+  assert.equal(viewer.style.values['--expanded-height'], '650px');
+  b.document.fullscreenElement = viewer;
+  await b.document.emit('fullscreenchange');
+  assert.equal(viewer.style.values['--expanded-top'], '0px');
+  assert.equal(viewer.style.values['--expanded-left'], '0px');
+  assert.equal(viewer.style.values['--expanded-height'], '100dvh');
 });

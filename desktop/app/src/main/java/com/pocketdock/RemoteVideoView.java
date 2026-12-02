@@ -49,6 +49,7 @@ public final class RemoteVideoView implements VideoTrackSink {
         buffers.clear();
         image = null;
         imageView.setImage(null);
+        imageView.setRotate(0);
         lastWidth = 0;
         lastHeight = 0;
     }
@@ -62,10 +63,14 @@ public final class RemoteVideoView implements VideoTrackSink {
             int size = Math.multiplyExact(Math.multiplyExact(w, h), 4);
             VideoFrameStore.WriteBuffer write = buffers.acquire(size);
             VideoBufferConverter.convertFromI420(buffer, write.pixels(), COLOR_FORMAT);
-            if (!buffers.publish(write, w, h)) return;
+            // Browser cameras often send landscape pixels plus a rotation hint.
+            // Keep that hint with the pixels; applying it separately can rotate
+            // an older frame when the phone changes orientation.
+            if (!buffers.publish(write, w, h, frame.rotation)) return;
             frames.incrementAndGet();
-            lastWidth = w;
-            lastHeight = h;
+            boolean quarterTurn = Math.floorMod(frame.rotation, 180) != 0;
+            lastWidth = quarterTurn ? h : w;
+            lastHeight = quarterTurn ? w : h;
 
             if (drawPending.compareAndSet(false, true)) {
                 Platform.runLater(this::draw);
@@ -87,13 +92,14 @@ public final class RemoteVideoView implements VideoTrackSink {
 
     private void draw() {
         drawPending.set(false);
-        buffers.read((front, width, height) -> {
+        buffers.read((front, width, height, rotation) -> {
             if (image == null || (int) image.getWidth() != width || (int) image.getHeight() != height) {
                 image = new WritableImage(width, height);
                 imageView.setImage(image);
             }
             image.getPixelWriter().setPixels(0, 0, width, height,
                     PixelFormat.getByteBgraInstance(), front, 0, width * 4);
+            imageView.setRotate(rotation);
         });
     }
 }
