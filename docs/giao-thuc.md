@@ -82,6 +82,7 @@ Sau khi kết nối trực tiếp, hai bên mở một kênh dữ liệu tên `c
 | `hello` | Chào nhau khi kênh mở |
 | `ping` / `pong` | Đo độ trễ |
 | `hb` | Nhịp tim, điện thoại gửi 2 giây một lần |
+| `system-audio` | Máy tính báo trạng thái truyền tiếng máy tính: `{"t":"system-audio","on":true}` hoặc `false`. Gửi khi kênh mở, khi nhận `hello` và khi người dùng bật/tắt. |
 | `webcam`, `mic` | Điện thoại báo bật hoặc tắt webcam, micro |
 | `ev` | Sự kiện như trang bị ẩn hoặc hiện lại, khóa màn hình |
 | `touch` | Tọa độ chạm: hành động `down`, `move`, `up`, mã ngón tay, `x` và `y` từ 0 đến 1 (tỉ lệ theo hình màn hình), tối đa khoảng 60 tin mỗi giây |

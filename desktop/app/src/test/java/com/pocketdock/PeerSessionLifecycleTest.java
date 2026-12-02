@@ -55,4 +55,48 @@ class PeerSessionLifecycleTest {
             }
         } finally { RtcRuntime.shutdown(); }
     }
+
+    @Test void systemAudioToggleControlsNativeTrackAndCaptureWithoutChangingOtherLanes() throws Exception {
+        PeerSession peer = new PeerSession(new JsonArray(), new PeerSession.Listener() {
+            public void onSignal(JsonObject message) {}
+            public void onPeerState(String text) {}
+            public void onChannelState(String text) {}
+            public void onControlMessage(String text) {}
+            public void onRemoteMedia(String kind, boolean on, String detail) {}
+        });
+        try {
+            peer.setSystemAudioEnabled(false);
+            peer.start();
+            var audio = (dev.onvoid.webrtc.media.audio.AudioTrack) field(peer, "audioTrack");
+            var video = (dev.onvoid.webrtc.media.video.VideoTrack) field(peer, "videoTrack");
+            var mic = (dev.onvoid.webrtc.media.audio.AudioTrack) field(peer, "rxAudioTrack");
+            assertFalse(audio.isEnabled(), "A restarted peer must respect the disabled preference before connecting");
+            peer.onConnectionChange(dev.onvoid.webrtc.RTCPeerConnectionState.CONNECTED);
+            Object beep = field(peer, "beep");
+            if (beep != null) assertNull(field(beep, "executor"), "Muted audio must not capture/generate samples");
+            peer.setSystemAudioEnabled(true);
+            assertTrue(audio.isEnabled());
+            if (beep != null) assertNotNull(field(beep, "executor"));
+            peer.setSystemAudioEnabled(false);
+            assertFalse(audio.isEnabled());
+            if (beep != null) assertNull(field(beep, "executor"));
+            assertTrue(video.isEnabled(), "Muting system audio must preserve screen sharing");
+            assertTrue(mic.isEnabled(), "Muting system audio must preserve the phone microphone lane");
+            peer.setSystemAudioEnabled(true);
+            assertTrue(audio.isEnabled(), "The existing track can resume without renegotiation");
+            peer.onConnectionChange(dev.onvoid.webrtc.RTCPeerConnectionState.FAILED);
+            peer.setSystemAudioEnabled(true);
+            if (beep != null) assertNull(field(beep, "executor"), "Toggling while disconnected must not restart capture");
+            peer.close();
+            peer.setSystemAudioEnabled(false); // stale UI work after teardown is harmless
+        } finally { peer.close(); RtcRuntime.shutdown(); }
+        assertEquals(0, peer.cleanupFailureCount());
+    }
+
+    private static Object field(Object target, String name) throws Exception {
+        var field = target.getClass().getDeclaredField(name);
+        field.setAccessible(true);
+        return field.get(target);
+    }
+
 }

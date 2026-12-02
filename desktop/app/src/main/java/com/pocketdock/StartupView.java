@@ -19,15 +19,16 @@ import java.nio.file.Path;
 /** One address replaces the manual server URL, HTTPS URL and callback environment variables. */
 final class StartupView {
     static void show(Stage stage, Consumer<ConnectionProfile> connected) {
-        Label title = new Label("Kết nối máy Linux");
-        title.setStyle("-fx-font-size: 24px; -fx-font-weight: bold;");
+        Label title = AppTheme.label("Kết nối máy chủ", "page-title");
         Label note = new Label("Chạy ./chay-server.sh trên Linux rồi nhập địa chỉ server hiển thị ở đó.");
         note.setWrapText(true);
+        note.getStyleClass().add("muted");
         TextField address = new TextField(ConnectionProfile.loadAddress(ConnectionProfile.savedFile()));
         address.setPromptText("Ví dụ: 192.168.1.12");
         address.setId("server-address");
         Button connect = new Button("Kết nối");
         connect.setDefaultButton(true);
+        connect.getStyleClass().add("primary");
         connect.setMaxWidth(Double.MAX_VALUE);
         ProgressIndicator progress = new ProgressIndicator();
         progress.setMaxSize(28, 28);
@@ -68,7 +69,7 @@ final class StartupView {
                 connected.accept(profile);
             }));
         });
-        VBox root = new VBox(16, title, note, new Label("Địa chỉ máy Linux"), address, connect, progress, status);
+        VBox root = new VBox(16, AppTheme.label("PocketDock", "brand"), AppTheme.label("BẮT ĐẦU", "eyebrow"), title, note, new Label("Địa chỉ IP máy chủ"), address, connect, progress, status);
         if (SystemCheck.isWindows()) {
             Button network = new Button("Cho phép kết nối trong mạng nội bộ");
             network.setOnAction(event -> {
@@ -85,11 +86,15 @@ final class StartupView {
             });
             root.getChildren().add(network);
         }
-        root.setPadding(new Insets(28));
+        root.setPadding(new Insets(32));
+        status.getStyleClass().add("muted");
+        address.setAccessibleText("Địa chỉ IP máy chủ");
         ScrollPane pane = new ScrollPane(root);
         pane.setFitToWidth(true);
         stage.setTitle("PocketDock — Kết nối server");
-        stage.setScene(new Scene(pane, 480, 460));
+        stage.setMinWidth(480);
+        stage.setMinHeight(500);
+        stage.setScene(AppTheme.apply(new Scene(pane, 540, 580)));
         stage.show();
     }
 }

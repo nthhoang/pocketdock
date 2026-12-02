@@ -1,0 +1,58 @@
+.root {
+    -fx-font-family: "Segoe UI", "Noto Sans", sans-serif;
+    -fx-font-size: 13px;
+    -fx-background-color: #f3f5f7;
+    -fx-text-base-color: #243244;
+    -fx-accent: #246b61;
+    -fx-focus-color: #246b61;
+    -fx-faint-focus-color: #246b6122;
+}
+.label { -fx-text-fill: #243244; }
+.brand { -fx-font-size: 22px; -fx-font-weight: bold; }
+.brand-mark { -fx-background-color: #246b61; -fx-background-radius: 10; -fx-text-fill: white; -fx-font-weight: bold; -fx-font-size: 18px; -fx-padding: 10 12; }
+.app-header { -fx-padding: 22 28 18 28; -fx-background-color: white; -fx-border-color: transparent transparent #dfe5eb transparent; }
+.page { -fx-padding: 26; -fx-spacing: 20; }
+.page-title { -fx-font-size: 23px; -fx-font-weight: bold; }
+.section-title { -fx-font-size: 16px; -fx-font-weight: bold; }
+.eyebrow { -fx-font-size: 11px; -fx-font-weight: bold; -fx-text-fill: #647487; }
+.muted { -fx-text-fill: #667588; -fx-line-spacing: 3; }
+.status { -fx-font-size: 15px; -fx-font-weight: bold; -fx-text-fill: #246b61; }
+.status-error { -fx-text-fill: #a23d3d; }
+.status-waiting { -fx-text-fill: #89631d; }
+.surface { -fx-background-color: white; -fx-background-radius: 12; -fx-border-radius: 12; -fx-border-color: #dfe5eb; -fx-padding: 22; }
+.soft-panel { -fx-background-color: #eaf3f0; -fx-background-radius: 8; -fx-padding: 14; }
+.button, .toggle-button {
+    -fx-background-color: white; -fx-text-fill: #334459;
+    -fx-border-color: #cdd6df; -fx-border-radius: 7; -fx-background-radius: 7;
+    -fx-padding: 10 16; -fx-cursor: hand; -fx-font-weight: bold;
+}
+.button:hover, .toggle-button:hover { -fx-background-color: #edf2f5; -fx-border-color: #9aabba; }
+.button:focused, .toggle-button:focused { -fx-border-color: #246b61; -fx-effect: dropshadow(gaussian, #246b6133, 4, 0, 0, 0); }
+.button.primary, .toggle-button:selected { -fx-background-color: #246b61; -fx-border-color: #246b61; -fx-text-fill: white; }
+.button.primary:hover, .toggle-button:selected:hover { -fx-background-color: #19574e; }
+.button.danger { -fx-text-fill: #a23d3d; -fx-border-color: #e4caca; }
+.button:disabled, .toggle-button:disabled { -fx-opacity: 0.5; -fx-cursor: default; }
+.text-field, .text-area { -fx-background-color: white; -fx-border-color: #cdd6df; -fx-border-radius: 7; -fx-background-radius: 7; -fx-padding: 10; }
+.text-field:focused, .text-area:focused { -fx-border-color: #246b61; }
+.tab-pane > .tab-header-area { -fx-padding: 8 26 0 26; }
+.tab-pane > .tab-header-area > .tab-header-background { -fx-background-color: white; -fx-border-color: transparent transparent #dfe5eb transparent; }
+.tab { -fx-background-color: transparent; -fx-padding: 10 20 12 20; -fx-background-insets: 0; -fx-border-width: 0 0 3 0; -fx-border-color: transparent; }
+.tab .tab-label { -fx-text-fill: #667588; -fx-font-weight: bold; }
+.tab:selected { -fx-background-color: transparent; -fx-border-color: #246b61; }
+.tab:selected .tab-label { -fx-text-fill: #246b61; }
+.tab-pane:focused > .tab-header-area > .headers-region > .tab:selected .focus-indicator { -fx-border-color: transparent; }
+.scroll-pane, .scroll-pane > .viewport { -fx-background-color: transparent; }
+.scroll-pane { -fx-padding: 0; }
+.titled-pane > .title { -fx-background-color: #e9eef2; -fx-background-radius: 7; -fx-padding: 12 14; }
+.titled-pane > .content { -fx-background-color: white; -fx-border-color: #dfe5eb; -fx-padding: 10; }
+.table-view { -fx-background-color: white; -fx-border-color: #dfe5eb; -fx-border-radius: 8; -fx-padding: 1; }
+.table-view .column-header-background, .table-view .column-header, .table-view .filler { -fx-background-color: #edf2f5; }
+.table-view .column-header { -fx-padding: 10 6; -fx-border-color: transparent; }
+.table-view .column-header .label { -fx-text-fill: #596b7e; -fx-alignment: center-left; }
+.table-row-cell { -fx-background-color: white; -fx-border-color: transparent transparent #edf2f5 transparent; -fx-padding: 5 0; }
+.table-row-cell:odd { -fx-background-color: #f8fafb; }
+.table-row-cell:selected { -fx-background-color: #dceee8; -fx-text-background-color: #243244; }
+.table-cell { -fx-border-color: transparent; -fx-padding: 8; }
+.radio-button, .check-box { -fx-padding: 6 0; }
+.dialog-pane { -fx-background-color: #f3f5f7; }
+.dialog-pane > .header-panel { -fx-background-color: white; }

@@ -38,7 +38,8 @@ public final class DevicesView {
         devices.getColumns().add(dLast);
         devices.getColumns().add(dCount);
         devices.setPlaceholder(new Label("Chưa có thiết bị nào"));
-        devices.setPrefHeight(170);
+        devices.setPrefHeight(200);
+        devices.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 
         TableColumn<Database.SessionRow, String> sName = column("Thiết bị", 130, Database.SessionRow::deviceName);
         TableColumn<Database.SessionRow, String> sStart = column("Bắt đầu", 130, r -> UiText.time(r.startedAt()));
@@ -50,10 +51,13 @@ public final class DevicesView {
         sessions.getColumns().add(sReason);
         sessions.setPlaceholder(new Label("Chưa có phiên nào"));
         sessions.setPrefHeight(260);
+        sessions.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        javafx.scene.layout.VBox.setVgrow(sessions, javafx.scene.layout.Priority.ALWAYS);
 
         Button refreshButton = new Button("Làm mới");
         refreshButton.setOnAction(e -> refresh());
         Button deleteButton = new Button("Xóa thiết bị đã chọn");
+        deleteButton.getStyleClass().add("danger");
         deleteButton.setOnAction(e -> deleteSelected());
         deleteButton.disableProperty().bind(devices.getSelectionModel().selectedItemProperty().isNull());
 
@@ -63,9 +67,10 @@ public final class DevicesView {
         sessionsTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;");
         message.setWrapText(true);
 
-        root.getChildren().addAll(devicesTitle, devices, new HBox(8, refreshButton, deleteButton),
+        root.getStyleClass().add("page");
+        root.getChildren().addAll(AppTheme.label("Thiết bị & lịch sử", "page-title"), AppTheme.label("Quản lý thiết bị đã ghép nối và xem lại các lần sử dụng.", "muted"), devicesTitle, devices, new HBox(8, refreshButton, deleteButton),
                 sessionsTitle, sessions, message);
-        root.setPadding(new Insets(12));
+        root.setPadding(new Insets(26));
     }
 
     public Node node() {

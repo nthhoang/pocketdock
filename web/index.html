@@ -4,64 +4,68 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<title>PocketDock</title>
+<meta name="theme-color" content="#246b61">
+<title>PocketDock · Điều khiển thiết bị</title>
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-state="connecting">
-<main class="card">
-  <h1>PocketDock</h1>
-  <p class="sub">Kết nối thiết bị với máy tính</p>
-  <div class="dot"></div>
-  <p id="status">Đang kết nối...</p>
-  <p id="detail"></p>
-
-  <section id="media" hidden>
-    <h2>Từ máy tính sang điện thoại</h2>
-    <div id="screen-viewer" aria-label="Màn hình máy tính">
-      <div id="screen-stage">
-        <video id="screen" playsinline autoplay muted></video>
-        <button id="screen-close" type="button" aria-label="Thu nhỏ màn hình máy tính">Thu nhỏ ✕</button>
-      </div>
-    </div>
-    <div class="row">
-      <button id="screen-expand" type="button" aria-controls="screen-viewer" aria-expanded="false">⛶ Phóng to màn hình</button>
-    </div>
-    <div class="row">
-      <button id="unmute" type="button">Bật tiếng</button>
-      <button id="ping" type="button">Gửi ping</button>
-    </div>
-
-    <h2>Từ điện thoại sang máy tính</h2>
-    <video id="preview" class="small" playsinline autoplay muted></video>
-    <label class="field">Chất lượng webcam
-      <select id="quality">
-        <option value="480">480p</option>
-        <option value="720" selected>720p</option>
-        <option value="1080">1080p</option>
-      </select>
-    </label>
-    <div class="row">
-      <button id="cam" type="button" disabled>Bật webcam</button>
-      <button id="flip" type="button" disabled>Đổi camera</button>
-    </div>
-    <div class="row">
-      <button id="mic" type="button" disabled>Bật micro</button>
-      <button id="wake" type="button">Giữ màn hình sáng: bật</button>
-    </div>
-
-    <ul class="info">
-      <li id="line-peer">Kết nối trực tiếp: đang khởi tạo</li>
-      <li id="line-channel">Kênh điều khiển: chưa mở</li>
-      <li id="line-route">Đường truyền: chưa rõ</li>
-      <li id="line-video">Hình ảnh nhận: chưa nhận</li>
-      <li id="line-audio">Âm thanh nhận: chưa nhận</li>
-      <li id="line-rtt">Độ trễ ping: chưa đo</li>
-      <li id="line-cam">Webcam: tắt</li>
-      <li id="line-mic">Micro: tắt</li>
-      <li id="line-wake">Giữ màn hình sáng: chưa bật</li>
-    </ul>
-    <pre id="log"></pre>
+<main class="app-shell">
+  <header class="app-header">
+    <div class="brand" aria-label="PocketDock"><span class="brand-mark" aria-hidden="true">PD</span><span>PocketDock<small>Không gian kết nối</small></span></div>
+    <span class="device-badge">Điện thoại</span>
+  </header>
+  <section class="connection-banner" aria-labelledby="status" aria-live="polite" aria-atomic="true">
+    <span class="dot" aria-hidden="true"></span>
+    <div><h1 id="status">Đang kết nối…</h1><p id="detail">Giữ trang này mở trong lúc ghép nối.</p></div>
   </section>
+  <section id="media" hidden aria-label="Điều khiển thiết bị">
+    <section class="panel screen-panel" aria-labelledby="screen-title">
+      <div class="section-heading"><div><p class="eyebrow">MÁY TÍNH → ĐIỆN THOẠI</p><h2 id="screen-title">Màn hình & âm thanh</h2></div><span class="tag">Nhận</span></div>
+      <div id="screen-viewer" aria-label="Màn hình máy tính">
+        <div id="screen-stage">
+          <video id="screen" playsinline autoplay muted aria-label="Hình ảnh từ máy tính"></video>
+          <button id="screen-close" type="button" aria-label="Thu nhỏ màn hình máy tính">Thu nhỏ ✕</button>
+        </div>
+      </div>
+      <p class="hint screen-hint">Chạm vào hình để điều khiển chuột máy tính.</p>
+      <div class="row screen-actions">
+        <button id="screen-expand" type="button" aria-controls="screen-viewer" aria-expanded="false">Phóng to màn hình</button>
+        <button id="unmute" type="button" aria-pressed="false" disabled>Bật tiếng</button>
+      </div>
+      <p id="sound-status" class="hint" role="status">Âm thanh đang tắt trên điện thoại.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="phone-title">
+      <div class="section-heading"><div><p class="eyebrow">ĐIỆN THOẠI → MÁY TÍNH</p><h2 id="phone-title">Webcam & micro</h2></div><span class="tag">Gửi</span></div>
+      <p class="section-description">Dùng camera và micro điện thoại cho máy tính. Trình duyệt sẽ hỏi quyền khi bạn bật.</p>
+      <video id="preview" class="small" playsinline autoplay muted hidden aria-label="Xem trước camera điện thoại"></video>
+      <div class="control-row"><div><h3>Webcam</h3><p class="hint">Gửi hình ảnh từ camera</p></div><button id="cam" type="button" aria-pressed="false" disabled>Bật webcam</button></div>
+      <div class="camera-options">
+        <label class="field" for="quality">Chất lượng <select id="quality"><option value="480">480p · Tiết kiệm</option><option value="720" selected>720p · Cân bằng</option><option value="1080">1080p · Rõ nét</option></select></label>
+        <button id="flip" class="compact" type="button" disabled>Đổi camera</button>
+      </div>
+      <div class="control-row"><div><h3>Micro</h3><p class="hint">Nên dùng tai nghe để tránh hú</p></div><button id="mic" type="button" aria-pressed="false" disabled>Bật micro</button></div>
+      <div class="control-row wake-row"><div><h3>Giữ màn hình sáng</h3><p class="hint">Hạn chế gián đoạn khi sử dụng</p></div><button id="wake" class="compact" type="button" aria-pressed="true">Tắt giữ sáng</button></div>
+    </section>
+
+    <details class="panel diagnostics">
+      <summary>Chi tiết kết nối <span>Trạng thái & chẩn đoán</span></summary>
+      <ul class="info">
+        <li id="line-peer">Kết nối trực tiếp: đang khởi tạo</li>
+        <li id="line-channel">Kênh điều khiển: chưa mở</li>
+        <li id="line-route">Đường truyền: chưa rõ</li>
+        <li id="line-video">Hình ảnh nhận: chưa nhận</li>
+        <li id="line-audio">Âm thanh nhận: chưa nhận</li>
+        <li id="line-rtt">Độ trễ ping: chưa đo</li>
+        <li id="line-cam">Webcam: tắt</li>
+        <li id="line-mic">Micro: tắt</li>
+        <li id="line-wake">Giữ màn hình sáng: chưa bật</li>
+      </ul>
+      <button id="ping" class="compact" type="button">Kiểm tra độ trễ</button>
+      <pre id="log" aria-label="Nhật ký kết nối"></pre>
+    </details>
+  </section>
+  <footer>PocketDock <span aria-hidden="true">·</span> Giữ trang này mở khi sử dụng</footer>
 </main>
 <script src="app.js"></script>
 </body>

@@ -65,7 +65,7 @@ public final class SystemCheckView {
         Label intro = new Label("Báo cáo cho biết máy còn thiếu gì để PocketDock chạy được.");
         VBox root = new VBox(8, intro, summary, output, buttons);
         root.setPadding(new Insets(12));
-        stage.setScene(new Scene(root, 640, 560));
+        stage.setScene(AppTheme.apply(new Scene(root, 740, 600)));
     }
 
     public void show() {

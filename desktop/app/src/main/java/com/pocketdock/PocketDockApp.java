@@ -23,6 +23,10 @@ import javafx.scene.control.Tab;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
+import javafx.scene.control.TitledPane;
+import javafx.scene.layout.Priority;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
@@ -68,6 +72,12 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private final Button retryButton = new Button("Kết nối lại");
     private final Button disconnectButton = new Button("Ngắt kết nối thiết bị");
     private final Button checkButton = new Button("Kiểm tra hệ thống");
+    private final ToggleButton systemAudioButton = new ToggleButton();
+    private final Label systemAudioStatus = new Label();
+    private boolean systemAudioEnabled = true;
+    private VBox pairingCard;
+    private VBox connectedCard;
+    private TitledPane connectionDetails;
     private SystemCheckView checkView;
     private DevicesView devicesView;
 
@@ -151,54 +161,114 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private void startConnected() {
         openDatabase();
 
-        Label title = new Label("PocketDock");
-        title.setStyle("-fx-font-size: 26px; -fx-font-weight: bold;");
+        Label title = AppTheme.label("PocketDock", "brand");
+        Label mark = AppTheme.label("PD", "brand-mark");
+        VBox brand = new VBox(2, title, AppTheme.label("Kết nối thiết bị. Mở rộng khả năng.", "muted"));
+        HBox brandGroup = new HBox(12, mark, brand);
+        brandGroup.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(brandGroup, Priority.ALWAYS);
+        checkButton.setOnAction(e -> showSystemCheck());
+        HBox header = new HBox(20, brandGroup, checkButton);
+        header.setAlignment(Pos.CENTER_LEFT);
+        header.getStyleClass().add("app-header");
 
         statusLabel.setWrapText(true);
-        statusLabel.setMaxWidth(380);
-        statusLabel.setStyle("-fx-font-size: 15px;");
-        countdownLabel.setStyle("-fx-text-fill: #666666;");
-        linkHint.setStyle("-fx-text-fill: #666666; -fx-font-size: 12px;");
+        statusLabel.getStyleClass().add("status");
+        countdownLabel.getStyleClass().add("muted");
+        linkHint.getStyleClass().add("muted");
+        linkHint.setWrapText(true);
         for (Label label : new Label[]{peerLabel, channelLabel, mediaLabel, signalLabel, messagesLabel, touchLabel}) {
             label.setWrapText(true);
-            label.setMaxWidth(380);
-            label.setStyle("-fx-font-size: 13px;");
+            label.setMaxWidth(Double.MAX_VALUE);
         }
-
-        qrView.setFitWidth(280);
-        qrView.setFitHeight(280);
+        qrView.setFitWidth(240);
+        qrView.setFitHeight(240);
         qrView.setSmooth(false);
-
         linkField.setEditable(false);
-        linkField.setMaxWidth(380);
+        linkField.setMaxWidth(Double.MAX_VALUE);
+        linkField.setAccessibleText("Địa chỉ ghép nối điện thoại");
+        Button copyLink = new Button("Sao chép");
+        copyLink.setOnAction(e -> {
+            ClipboardContent content = new ClipboardContent();
+            content.putString(linkField.getText());
+            Clipboard.getSystemClipboard().setContent(content);
+            linkHint.setText("Đã sao chép. Mở địa chỉ này trên điện thoại.");
+        });
+        HBox linkRow = new HBox(8, linkField, copyLink);
+        HBox.setHgrow(linkField, Priority.ALWAYS);
+        StackPane qrFrame = new StackPane(qrView);
+        qrFrame.setPadding(new Insets(8));
+        pairingCard = AppTheme.card(AppTheme.label("GHÉP NỐI THIẾT BỊ", "eyebrow"),
+                AppTheme.label("Quét mã để bắt đầu", "section-title"), qrFrame, countdownLabel, linkHint, linkRow);
+        pairingCard.setMinWidth(0);
+        pairingCard.setMaxWidth(Double.MAX_VALUE);
 
-        retryButton.setOnAction(e -> connect());
+        systemAudioButton.setId("system-audio-toggle");
+        systemAudioButton.setMaxWidth(Double.MAX_VALUE);
+        systemAudioButton.setSelected(systemAudioEnabled);
+        updateSystemAudioUi();
+        systemAudioButton.setOnAction(e -> changeSystemAudio());
+        systemAudioStatus.setWrapText(true);
+        systemAudioStatus.getStyleClass().add("muted");
+        disconnectButton.getStyleClass().add("danger");
         disconnectButton.setOnAction(e -> disconnectDevice());
-        checkButton.setOnAction(e -> showSystemCheck());
+        connectedCard = AppTheme.card(AppTheme.label("PHIÊN ĐANG HOẠT ĐỘNG", "eyebrow"),
+                AppTheme.label("Âm thanh máy tính", "section-title"),
+                AppTheme.label("Truyền âm thanh đang phát sang loa điện thoại.", "muted"),
+                systemAudioButton, systemAudioStatus,
+                AppTheme.label("Webcam & micro điện thoại", "section-title"), mediaLabel,
+                AppTheme.label("Bật webcam hoặc micro tại trang điều khiển trên điện thoại.", "muted"), disconnectButton);
+        connectedCard.setMinWidth(0);
+        connectedCard.setMaxWidth(Double.MAX_VALUE);
+        VBox diagnostics = new VBox(10, peerLabel, channelLabel, signalLabel, messagesLabel, touchLabel);
+        connectionDetails = new TitledPane("Chi tiết kết nối", diagnostics);
+        connectionDetails.setExpanded(false);
+        VBox controls = new VBox(16, pairingCard, connectedCard, connectionDetails);
+        controls.setMinWidth(0);
+        HBox.setHgrow(controls, Priority.ALWAYS);
 
-        VBox root = new VBox(10, title, qrView, countdownLabel, statusLabel,
-                peerLabel, channelLabel, mediaLabel, signalLabel, messagesLabel, touchLabel,
-                linkHint, linkField, retryButton, disconnectButton, checkButton);
-        root.setAlignment(Pos.CENTER);
-        root.setPadding(new Insets(24));
-
-        // Màn hình chính có ba tab: Kết nối (như cũ, có thanh cuộn), Thiết bị, Cài đặt
-        ScrollPane connectPane = new ScrollPane(root);
+        VBox guide = AppTheme.card(AppTheme.label("BẮT ĐẦU NHANH", "eyebrow"),
+                AppTheme.label("01  Cùng một mạng Wi-Fi", "section-title"),
+                AppTheme.label("Kết nối điện thoại và máy tính vào cùng mạng.", "muted"),
+                AppTheme.label("02  Quét mã QR", "section-title"),
+                AppTheme.label("Dùng camera điện thoại để mở trang điều khiển. Không cần cài ứng dụng.", "muted"),
+                AppTheme.label("03  Cho phép kết nối", "section-title"),
+                AppTheme.label("Xác nhận thiết bị trên máy tính, rồi chọn chức năng trên điện thoại.", "muted"));
+        guide.setPrefWidth(245);
+        guide.setMinWidth(215);
+        VBox privacy = new VBox(6, AppTheme.label("Bạn luôn nắm quyền", "section-title"),
+                AppTheme.label("Chỉ cho phép thiết bị bạn nhận ra. Có thể ngắt kết nối bất cứ lúc nào.", "muted"));
+        privacy.getStyleClass().add("soft-panel");
+        guide.getChildren().add(privacy);
+        HBox workspace = new HBox(20, controls, guide);
+        workspace.setAlignment(Pos.TOP_LEFT);
+        retryButton.getStyleClass().add("primary");
+        retryButton.setOnAction(e -> connect());
+        VBox root = new VBox(16, AppTheme.label("Không gian kết nối", "page-title"),
+                statusLabel, retryButton, workspace);
+        root.getStyleClass().add("page");
+        root.setMaxWidth(1050);
+        StackPane centered = new StackPane(root);
+        centered.setAlignment(Pos.TOP_CENTER);
+        ScrollPane connectPane = new ScrollPane(centered);
         connectPane.setFitToWidth(true);
         Tab connectTab = new Tab("Kết nối", connectPane);
         devicesView = new DevicesView(() -> db, name -> sessionActive && name.equals(currentDevice));
-        Tab devicesTab = new Tab("Thiết bị", devicesView.node());
-        Tab settingsTab = new Tab("Cài đặt", new SettingsView(db, SERVER, PUBLIC_URL).node());
-        connectTab.setClosable(false);
-        devicesTab.setClosable(false);
-        settingsTab.setClosable(false);
+        Tab devicesTab = new Tab("Thiết bị & lịch sử", devicesView.node());
+        ScrollPane settingsPane = new ScrollPane(new SettingsView(db, SERVER, PUBLIC_URL).node());
+        settingsPane.setFitToWidth(true);
+        Tab settingsTab = new Tab("Cài đặt", settingsPane);
+        for (Tab tab : new Tab[]{connectTab, devicesTab, settingsTab}) tab.setClosable(false);
         TabPane tabs = new TabPane(connectTab, devicesTab, settingsTab);
         tabs.getSelectionModel().selectedItemProperty().addListener((observable, oldTab, newTab) -> {
             if (newTab == devicesTab) devicesView.refresh();
         });
-
+        BorderPane shell = new BorderPane(tabs);
+        shell.setTop(header);
         stage.setTitle("PocketDock");
-        stage.setScene(new Scene(tabs, 480, 760));
+        stage.setMinWidth(780);
+        stage.setMinHeight(640);
+        stage.setScene(AppTheme.apply(new Scene(shell, 900, 800)));
         stage.show();
 
         ticker = new Timeline(new KeyFrame(Duration.seconds(1), e -> tick()));
@@ -411,8 +481,9 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     private void showQr(String sessionId, String token, int expiresInSec) {
         String link = JoinLink.build(PUBLIC_URL, sessionId, token);
-        qrView.setImage(QrImage.render(link, 280));
+        qrView.setImage(QrImage.render(link, 240));
         linkField.setText(link);
+        linkHint.setText("Không quét được? Mở địa chỉ này trên điện thoại:");
         showOnly(true, true, false);
         setStatus("Quét mã QR bằng camera điện thoại để kết nối.");
         startCountdown(expiresInSec);
@@ -425,6 +496,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION);
         alert.initOwner(stage);
+        AppTheme.apply(alert.getDialogPane().getScene());
         alert.setTitle("PocketDock");
         alert.setHeaderText("Thiết bị “" + device + "” muốn kết nối");
         alert.setContentText("Chỉ cho phép nếu đó là thiết bị của bạn.");
@@ -542,12 +614,16 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             else frame.release();
         });
         peer = session;
+        systemAudioButton.setDisable(true);
+        final boolean audioEnabled = systemAudioEnabled;
 
         worker.execute(() -> {
             try {
                 session.setScreenQuality(db != null
                         ? db.getSetting(SettingsView.KEY_QUALITY, "720p") : "720p");
+                session.setSystemAudioEnabled(audioEnabled);
                 session.start();
+                deliverPeerEvent(generation, () -> systemAudioButton.setDisable(false));
             } catch (Throwable t) {
                 deliverPeerEvent(generation, () -> peerLabel.setText("Lỗi khởi tạo WebRTC: " + rootMessage(t)));
             }
@@ -747,6 +823,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     }
 
     private void resetMediaUi() {
+        systemAudioButton.setDisable(true);
         if (previewStage != null) previewStage.hide();
         videoView.clear();
         lastFrames = videoView.framesTotal();
@@ -863,7 +940,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
         previewStage = new Stage();
         previewStage.setTitle("Webcam từ điện thoại");
-        previewStage.setScene(new Scene(pane, 840, 540));
+        previewStage.setScene(AppTheme.apply(new Scene(pane, 840, 540)));
     }
 
     private void setPhoneMicMuted(boolean muted) {
@@ -932,7 +1009,45 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     // ---------- tiện ích giao diện ----------
 
+    private void updateSystemAudioUi() {
+        systemAudioButton.setSelected(systemAudioEnabled);
+        systemAudioButton.setText(systemAudioEnabled ? "Tắt truyền âm thanh" : "Bật truyền âm thanh");
+        systemAudioButton.setAccessibleText(systemAudioEnabled
+                ? "Âm thanh máy tính đang bật. Bấm để tắt truyền." : "Âm thanh máy tính đang tắt. Bấm để bật truyền.");
+        systemAudioStatus.setText(systemAudioEnabled
+                ? "Đã bật truyền. Bấm Bật tiếng trên điện thoại để nghe."
+                : "Đã tắt truyền âm thanh. Màn hình, webcam và micro vẫn hoạt động.");
+    }
+
+    private void changeSystemAudio() {
+        PeerSession session = peer;
+        if (session == null) { updateSystemAudioUi(); return; }
+        boolean enabled = systemAudioButton.isSelected();
+        int generation = peerGeneration;
+        systemAudioButton.setDisable(true);
+        worker.execute(() -> {
+            try {
+                session.setSystemAudioEnabled(enabled);
+                deliverPeerEvent(generation, () -> {
+                    systemAudioEnabled = enabled;
+                    updateSystemAudioUi();
+                    systemAudioButton.setDisable(false);
+                });
+            } catch (RuntimeException error) {
+                deliverPeerEvent(generation, () -> {
+                    updateSystemAudioUi();
+                    systemAudioStatus.setText("Không đổi được âm thanh. Hãy thử lại hoặc kết nối lại thiết bị.");
+                    systemAudioButton.setDisable(false);
+                });
+                EventLog.add("Khong doi duoc am thanh may tinh: " + rootMessage(error));
+            }
+        });
+    }
+
     private void showOnly(boolean qr, boolean link, boolean connected) {
+        setShown(pairingCard, qr);
+        setShown(connectedCard, connected);
+        setShown(connectionDetails, connected);
         setShown(qrView, qr);
         setShown(linkHint, link);
         setShown(linkField, link);
@@ -953,6 +1068,11 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     private void setStatus(String text) {
         statusLabel.setText(text);
+        statusLabel.getStyleClass().removeAll("status-error", "status-waiting");
+        if (text.startsWith("Không") || text.startsWith("Lỗi") || text.startsWith("Mất"))
+            statusLabel.getStyleClass().add("status-error");
+        else if (text.startsWith("Đang") || text.startsWith("Chờ") || text.startsWith("Điện thoại tạm"))
+            statusLabel.getStyleClass().add("status-waiting");
     }
 
     private static String env(String key, String fallback) {

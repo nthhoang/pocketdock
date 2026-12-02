@@ -25,7 +25,7 @@ public final class SettingsView {
         r720.setToggleGroup(group);
         r1080.setToggleGroup(group);
 
-        Label note = new Label("Lựa chọn được lưu lại và sẽ được dùng khi chụp màn hình thật trên Windows (mốc M6).");
+        Label note = new Label("Tự động lưu. Chất lượng mới áp dụng từ lần kết nối thiết bị tiếp theo.");
         note.setWrapText(true);
         note.setStyle("-fx-text-fill: #666666;");
 
@@ -61,8 +61,11 @@ public final class SettingsView {
         info.setWrapText(true);
         info.setStyle("-fx-text-fill: #444444;");
 
-        root.getChildren().addAll(heading, r720, r1080, note, saved, new Label(" "), info);
-        root.setPadding(new Insets(16));
+        root.getStyleClass().add("page");
+        root.getChildren().addAll(AppTheme.label("Cài đặt", "page-title"),
+                AppTheme.card(heading, r720, r1080, note, saved),
+                AppTheme.card(AppTheme.label("Thông tin kết nối", "section-title"), info));
+        root.setPadding(new Insets(26));
     }
 
     public Node node() {

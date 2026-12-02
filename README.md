@@ -17,6 +17,13 @@ Máy tính mở ứng dụng và hiện một mã QR. Điện thoại quét mã 
 
 Trên điện thoại, bấm **Phóng to màn hình** để xem hình laptop ở chế độ ngang, tận dụng tối đa màn hình mà không cắt hình. Bấm **Thu nhỏ ✕** để quay lại. Trình duyệt hỗ trợ sẽ mở toàn màn hình và khóa hướng ngang; nếu không hỗ trợ hoặc từ chối, trang phủ vùng hiển thị và tự xoay khung xem khi điện thoại đang dựng dọc. Chế độ dự phòng vẫn giữ điều khiển bằng chạm, nhưng thanh địa chỉ có thể còn hiển thị. Khi thu nhỏ hoặc kết thúc phiên, trang nhả khóa hướng màn hình.
 
+Âm thanh có hai điều khiển độc lập:
+
+- **Trên máy tính:** sau khi ghép nối, bấm **Tắt truyền âm thanh** để dừng thu và gửi tiếng máy tính; bấm **Bật truyền âm thanh** để tiếp tục. Lựa chọn được giữ khi kết nối trực tiếp được dựng lại trong lần mở ứng dụng đó.
+- **Trên điện thoại:** bấm **Bật tiếng / Tắt tiếng** để bật hoặc tắt loa của trang điều khiển. Điện thoại bắt đầu ở trạng thái tắt tiếng theo quy định tự phát của trình duyệt. Nếu máy tính ngừng truyền, trang sẽ hiển thị thông báo tương ứng.
+
+Hai nút này không tắt micro điện thoại, webcam hay màn hình. Phần **Chi tiết kết nối** chứa trạng thái đường truyền, kiểm tra độ trễ và nhật ký khi cần chẩn đoán.
+
 Để đưa webcam và micro của điện thoại vào các ứng dụng họp như Zoom hoặc Teams, đồ án dùng hai phần mềm có sẵn là OBS Virtual Camera và VB-Cable, không tự viết trình điều khiển.
 
 ## Phạm vi

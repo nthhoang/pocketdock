@@ -72,7 +72,10 @@ public final class PeerSession implements PeerConnectionObserver {
     private final List<RTCIceCandidate> pendingRemoteIce = new ArrayList<>();
     private boolean offerSent;
     private boolean remoteSet;
-    private boolean closed;
+    private volatile boolean closed;
+    private final Object mediaLock = new Object();
+    private boolean mediaRunning;
+    private volatile boolean systemAudioEnabled = true;
     private final AtomicInteger cleanupFailures = new AtomicInteger();
 
     private volatile RTCPeerConnection pc;
@@ -125,6 +128,37 @@ public final class PeerSession implements PeerConnectionObserver {
         this.screenQuality = UiText.normalizeQuality(quality);
     }
 
+    /** Call on the WebRTC worker, like start/close. Phone microphone is independent. */
+    public void setSystemAudioEnabled(boolean enabled) {
+        if (closed) return;
+        // Native track operations can wait for WebRTC's signaling thread. Do not hold
+        // mediaLock here: connection callbacks on that thread also need this lock.
+        if (audioTrack != null) audioTrack.setEnabled(enabled);
+        synchronized (mediaLock) {
+            if (closed) return;
+            systemAudioEnabled = enabled;
+            updateAudioCapture();
+        }
+        publishSystemAudioState();
+    }
+
+    private void publishSystemAudioState() {
+        JsonObject state = new JsonObject();
+        state.addProperty("t", "system-audio");
+        state.addProperty("on", systemAudioEnabled);
+        sendControl(state);
+    }
+
+    private void updateAudioCapture() {
+        if (mediaRunning && systemAudioEnabled) {
+            if (beep != null) beep.start();
+            if (loopback != null) loopback.start();
+        } else {
+            if (beep != null) beep.stop();
+            if (loopback != null) loopback.stop();
+        }
+    }
+
     // ---------- khởi tạo ----------
 
     public void start() {
@@ -156,6 +190,7 @@ public final class PeerSession implements PeerConnectionObserver {
             EventLog.add("Nguon hinh: dung hinh thu (khong chup man hinh that)");
         }
         audioTrack = factory.createAudioTrack("system-audio", audioSource);
+        audioTrack.setEnabled(systemAudioEnabled);
         addLane(videoTrack, RTCRtpTransceiverDirection.SEND_ONLY, true);
         addLane(audioTrack, RTCRtpTransceiverDirection.SEND_ONLY, true);
 
@@ -384,25 +419,22 @@ public final class PeerSession implements PeerConnectionObserver {
     // ---------- nguồn hình, tiếng thử ----------
 
     private void startMedia() {
-        TestPatternVideo v = pattern;
-        BeepAudio a = beep;
-        if (v != null) v.start();
-        if (a != null) a.start();
-        ScreenCapture s = screen;
-        if (s != null) s.start();
-        LoopbackAudio loopA = loopback;
-        if (loopA != null) loopA.start();
+        synchronized (mediaLock) {
+            if (closed) return;
+            mediaRunning = true;
+            if (pattern != null) pattern.start();
+            if (screen != null) screen.start();
+            updateAudioCapture();
+        }
     }
 
     private void stopMedia() {
-        TestPatternVideo v = pattern;
-        BeepAudio a = beep;
-        if (v != null) v.stop();
-        if (a != null) a.stop();
-        ScreenCapture s = screen;
-        if (s != null) s.stop();
-        LoopbackAudio loopA = loopback;
-        if (loopA != null) loopA.stop();
+        synchronized (mediaLock) {
+            mediaRunning = false;
+            if (pattern != null) pattern.stop();
+            if (screen != null) screen.stop();
+            updateAudioCapture();
+        }
     }
 
     // ---------- kênh điều khiển ----------
@@ -424,6 +456,7 @@ public final class PeerSession implements PeerConnectionObserver {
                 hello.addProperty("t", "hello");
                 hello.addProperty("from", "desktop");
                 sendControl(hello);
+                publishSystemAudioState();
             }
         }
 
@@ -442,6 +475,7 @@ public final class PeerSession implements PeerConnectionObserver {
             JsonObject obj = JsonParser.parseString(text).getAsJsonObject();
             String type = obj.has("t") ? obj.get("t").getAsString() : "";
             switch (type) {
+                case "hello" -> publishSystemAudioState();
                 case "ping" -> {
                     JsonObject pong = new JsonObject();
                     pong.addProperty("t", "pong");

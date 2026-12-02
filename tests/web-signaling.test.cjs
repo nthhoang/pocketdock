@@ -33,6 +33,7 @@ function browser() {
   function element(id) {
     if (!elements.has(id)) elements.set(id, events({
       textContent: '', hidden: false, classList: classList(), attributes: {},
+      muted: true, play: async () => {},
       style: { setProperty() {} }, clientWidth: 390, clientHeight: 844,
       setAttribute(name, value) { this.attributes[name] = value; },
       focus() {}, setPointerCapture() {},
@@ -50,7 +51,12 @@ function browser() {
     message(data) { this.onmessage?.({ data: JSON.stringify(data) }); }
     close() { this.readyState = 3; this.onclose?.(); }
   }
-  class Stream { getTracks() { return []; } }
+  class Stream {
+    constructor() { this.tracks = []; }
+    getTracks() { return this.tracks; }
+    addTrack(track) { this.tracks.push(track); }
+    removeTrack(track) { this.tracks = this.tracks.filter((t) => t !== track); }
+  }
   class Peer {
     static instances = [];
     constructor() { this.connectionState = 'new'; Peer.instances.push(this); }
@@ -268,4 +274,119 @@ test('touch coordinates follow the rotated video and ignore its black borders', 
   await video.emit('pointerdown', { pointerId: 3, clientX: 100, clientY: 235, preventDefault() {} });
   assert.equal(sent[1].x, 0.25);
   assert.equal(sent[1].y, 0.75);
+});
+
+async function phoneWithAudio() {
+  const b = browser();
+  b.sockets[0].open();
+  b.sockets[0].message({ type: 'joined', resumeToken: 'resume' });
+  await b.flush();
+  const peer = b.peers[0];
+  peer.connectionState = 'connected';
+  peer.onconnectionstatechange();
+  const track = { kind: 'audio', readyState: 'live', addEventListener() {}, stop() { this.readyState = 'ended'; } };
+  peer.ontrack({ track });
+  return { b, peer, track };
+}
+
+test('phone sound can be turned on, off and back on without stopping the screen', async () => {
+  const { b, track } = await phoneWithAudio();
+  const sound = b.element('unmute');
+  const screen = b.element('screen');
+  assert.equal(sound.disabled, false);
+  assert.equal(screen.muted, true);
+  await sound.emit('click');
+  assert.equal(screen.muted, false);
+  assert.equal(sound.textContent, 'Tắt tiếng');
+  assert.equal(sound.attributes['aria-pressed'], 'true');
+  await sound.emit('click');
+  assert.equal(screen.muted, true);
+  assert.equal(sound.textContent, 'Bật tiếng');
+  assert.equal(track.readyState, 'live');
+  await sound.emit('click');
+  assert.equal(screen.muted, false);
+});
+
+test('autoplay rejection restores muted state and allows retry', async () => {
+  const { b } = await phoneWithAudio();
+  b.element('screen').play = async () => { throw new Error('NotAllowedError'); };
+  await b.element('unmute').emit('click');
+  assert.equal(b.element('screen').muted, true);
+  assert.equal(b.element('unmute').attributes['aria-pressed'], 'false');
+  assert.equal(b.element('unmute').disabled, false);
+  assert.match(b.element('sound-status').textContent, /Chưa bật được tiếng/);
+  b.element('screen').play = async () => {};
+  await b.element('unmute').emit('click');
+  assert.equal(b.element('screen').muted, false);
+});
+
+test('sender sound state is shown independently from phone speaker and microphone', async () => {
+  const { b, peer } = await phoneWithAudio();
+  const channel = { readyState: 'open', send() {} };
+  peer.ondatachannel({ channel });
+  await b.element('unmute').emit('click');
+  channel.onmessage({ data: JSON.stringify({ t: 'system-audio', on: false }) });
+  assert.match(b.element('sound-status').textContent, /Máy tính đã tắt truyền/);
+  assert.equal(b.element('screen').muted, false);
+  assert.equal(b.element('mic').attributes['aria-pressed'], 'false');
+  channel.onmessage({ data: JSON.stringify({ t: 'system-audio', on: true }) });
+  assert.match(b.element('sound-status').textContent, /Đã bật tiếng/);
+});
+
+test('restart keeps speaker preference and ending the session resets and disables sound', async () => {
+  const { b } = await phoneWithAudio();
+  await b.element('unmute').emit('click');
+  b.sockets[0].message({ type: 'restart' });
+  await b.flush();
+  assert.equal(b.element('screen').muted, false);
+  assert.equal(b.element('unmute').disabled, true);
+  const peer = b.peers[1];
+  peer.connectionState = 'connected';
+  peer.onconnectionstatechange();
+  peer.ontrack({ track: { kind: 'audio', readyState: 'live', addEventListener() {}, stop() {} } });
+  assert.equal(b.element('unmute').textContent, 'Tắt tiếng');
+  assert.equal(b.element('unmute').disabled, false);
+  b.sockets[0].message({ type: 'bye' });
+  await b.flush();
+  assert.equal(b.element('screen').muted, true);
+  assert.equal(b.element('screen').srcObject, null);
+  assert.equal(b.element('unmute').disabled, true);
+});
+
+test('ending the session while playback is pending cannot re-enable sound', async () => {
+  const { b } = await phoneWithAudio();
+  let finish;
+  b.element('screen').play = () => new Promise((resolve) => { finish = resolve; });
+  const click = b.element('unmute').emit('click');
+  b.sockets[0].message({ type: 'bye' });
+  await b.flush();
+  finish();
+  await click;
+  assert.equal(b.element('screen').muted, true);
+  assert.equal(b.element('unmute').disabled, true);
+});
+
+test('a video-only connection cannot enable the sound button', async () => {
+  const b = browser();
+  b.sockets[0].open();
+  b.sockets[0].message({ type: 'joined', resumeToken: 'resume' });
+  await b.flush();
+  b.peers[0].connectionState = 'connected';
+  b.peers[0].onconnectionstatechange();
+  b.peers[0].ontrack({ track: { kind: 'video', readyState: 'live', addEventListener() {} } });
+  assert.equal(b.element('unmute').disabled, true);
+  assert.match(b.element('sound-status').textContent, /Đang chờ âm thanh/);
+});
+
+test('a stale data channel cannot overwrite the new sender sound state', async () => {
+  const { b, peer } = await phoneWithAudio();
+  const oldChannel = { readyState: 'open', send() {} };
+  peer.ondatachannel({ channel: oldChannel });
+  b.sockets[0].message({ type: 'restart' });
+  await b.flush();
+  const newChannel = { readyState: 'open', send() {} };
+  b.peers[1].ondatachannel({ channel: newChannel });
+  newChannel.onmessage({ data: JSON.stringify({ t: 'system-audio', on: false }) });
+  oldChannel.onmessage({ data: JSON.stringify({ t: 'system-audio', on: true }) });
+  assert.match(b.element('sound-status').textContent, /Máy tính đã tắt truyền/);
 });

@@ -86,6 +86,9 @@
   let camWanted = false;
   let micWanted = false;
   let facing = 'user';
+  let systemAudioSending = null;
+  let soundPending = false;
+  let soundVersion = 0;
 
   let wakeLock = null;
   let wakeWanted = true;
@@ -267,7 +270,24 @@
     $('flip').disabled = !camTrack;
     $('cam').textContent = camTrack ? 'Tắt webcam' : 'Bật webcam';
     $('mic').textContent = micTrack ? 'Tắt micro' : 'Bật micro';
-    $('wake').textContent = 'Giữ màn hình sáng: ' + (wakeWanted ? 'bật' : 'tắt');
+    $('wake').textContent = wakeWanted ? 'Tắt giữ sáng' : 'Bật giữ sáng';
+    $('cam').setAttribute('aria-pressed', String(!!camTrack));
+    $('mic').setAttribute('aria-pressed', String(!!micTrack));
+    $('wake').setAttribute('aria-pressed', String(wakeWanted));
+    $('preview').hidden = !camTrack;
+    refreshSound();
+  }
+
+  function refreshSound() {
+    const hasAudio = remoteStream.getTracks().some((t) => t.kind === 'audio' && t.readyState !== 'ended');
+    const audible = !screenEl.muted;
+    $('unmute').disabled = soundPending || !isConnected() || !hasAudio;
+    $('unmute').textContent = audible ? 'Tắt tiếng' : 'Bật tiếng';
+    $('unmute').setAttribute('aria-pressed', String(audible));
+    $('sound-status').textContent = systemAudioSending === false
+      ? 'Máy tính đã tắt truyền âm thanh. Bật lại trong ứng dụng PocketDock trên máy tính.'
+      : !hasAudio ? 'Đang chờ âm thanh từ máy tính…'
+      : audible ? 'Đã bật tiếng trên điện thoại.' : 'Âm thanh đang tắt trên điện thoại. Bấm Bật tiếng để nghe.';
   }
 
   // ---------- WebRTC ----------
@@ -289,7 +309,15 @@
 
     pc.ontrack = (e) => {
       remoteStream.addTrack(e.track);
-      $('screen').play().catch(() => {});
+      e.track.addEventListener('ended', refreshSound);
+      refreshSound();
+      const version = soundVersion;
+      screenEl.play().catch(() => {
+        if (version !== soundVersion || screenEl.muted) return;
+        screenEl.muted = true;
+        refreshSound();
+        $('sound-status').textContent = 'Trình duyệt đã tạm dừng tiếng. Bấm Bật tiếng để nghe lại.';
+      });
       log('Nhận ' + (e.track.kind === 'video' ? 'hình' : 'tiếng') + ' từ máy tính');
     };
 
@@ -319,19 +347,25 @@
   function setupChannel(channel) {
     control = channel;
     channel.onopen = () => {
+      if (control !== channel) return;
       setLine('channel', 'Kênh điều khiển: đã mở');
       channel.send(JSON.stringify({ t: 'hello', from: 'phone', device: deviceLabel() }));
       // Nhịp tim 2 giây một lần: máy tính dùng để biết điện thoại còn sống hay không
       heartbeatTimer = setInterval(() => sendControl({ t: 'hb', n: ++hbSeq }), 2000);
     };
     channel.onclose = () => {
+      if (control !== channel) return;
       setLine('channel', 'Kênh điều khiển: đã đóng');
       if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
     };
     channel.onmessage = (e) => {
+      if (control !== channel) return;
       let m;
       try { m = JSON.parse(e.data); } catch (err) { return; }
-      if (m.t === 'pong') {
+      if (m.t === 'system-audio' && typeof m.on === 'boolean') {
+        systemAudioSending = m.on;
+        refreshSound();
+      } else if (m.t === 'pong') {
         const rtt = performance.now() - m.ts;
         setLine('rtt', 'Độ trễ ping: ' + rtt.toFixed(0) + ' ms');
       } else {
@@ -567,11 +601,34 @@
 
   // ---------- nút bấm ----------
 
-  $('unmute').addEventListener('click', () => {
-    const v = $('screen');
-    v.muted = false;
-    v.play().catch(() => {});
-    $('unmute').textContent = 'Đã bật tiếng';
+  screenEl.addEventListener('volumechange', refreshSound);
+  $('unmute').addEventListener('click', async () => {
+    if (soundPending || !isConnected() || $('unmute').disabled) return;
+    const version = ++soundVersion;
+    const enable = screenEl.muted;
+    if (!enable) {
+      screenEl.muted = true;
+      refreshSound();
+      return;
+    }
+    soundPending = true;
+    screenEl.muted = false;
+    refreshSound();
+    try {
+      await screenEl.play();
+    } catch (error) {
+      if (version !== soundVersion) return;
+      screenEl.muted = true;
+      log('Không phát được âm thanh: ' + error.name);
+      $('sound-status').textContent = 'Chưa bật được tiếng. Hãy bấm Bật tiếng để thử lại.';
+    } finally {
+      if (version === soundVersion) {
+        soundPending = false;
+        const failed = screenEl.muted;
+        refreshSound();
+        if (failed) $('sound-status').textContent = 'Chưa bật được tiếng. Hãy bấm Bật tiếng để thử lại.';
+      }
+    }
   });
 
   $('ping').addEventListener('click', () => {
@@ -624,6 +681,10 @@
   });
 
   function closePeer() {
+    ++soundVersion;
+    soundPending = false;
+    systemAudioSending = null;
+    screenEl.muted = true;
     exitScreenViewer();
     if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
     if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
@@ -631,6 +692,14 @@
     if (micTrack) { micTrack.onended = null; micTrack.stop(); micTrack = null; }
     releaseWakeLock();
     if (pc) { pc.close(); pc = null; }
+    control = null;
+    lanes.video = null;
+    lanes.audio = null;
+    for (const track of remoteStream.getTracks()) {
+      track.stop();
+      remoteStream.removeTrack(track);
+    }
+    screenEl.srcObject = null;
     refresh();
   }
 
@@ -816,6 +885,9 @@
   // Máy tính yêu cầu dựng lại kết nối trực tiếp (giữ nguyên phòng và yêu cầu bật webcam, micro)
   function restartPeer() {
     log('Máy tính yêu cầu dựng lại kết nối trực tiếp');
+    ++soundVersion;
+    soundPending = false;
+    systemAudioSending = null;
     if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
     if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
     if (camTrack) { camTrack.onended = null; camTrack.stop(); camTrack = null; }
