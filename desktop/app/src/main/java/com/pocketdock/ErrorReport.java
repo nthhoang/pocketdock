@@ -16,7 +16,7 @@ import java.lang.management.ManagementFactory;
 /** Báo cáo lỗi: gom kết quả kiểm tra hệ thống, thông tin máy và phần cuối nhật ký vào một file chữ để gửi cho người khác. */
 public final class ErrorReport {
 
-    private static final Path LOG_FILE = Path.of("ketqua", "m4-nhat-ky.txt");
+    private static Path logFile() { return AppPaths.results().resolve("m4-nhat-ky.txt"); }
     private static final int LOG_LINES = 200;
 
     private ErrorReport() {}
@@ -82,9 +82,9 @@ public final class ErrorReport {
                 System.getProperty("java.version"),
                 RtcRuntime.micRoute(),
                 checkText,
-                tail(LOG_FILE, LOG_LINES),
+                tail(logFile(), LOG_LINES),
                 env) + memoryInfo;
-        Path dir = Path.of("ketqua");
+        Path dir = AppPaths.results();
         Files.createDirectories(dir);
         Path file = dir.resolve("bao-cao-loi-" + time.format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss")) + ".txt")
                 .toAbsolutePath();

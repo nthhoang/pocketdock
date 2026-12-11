@@ -38,14 +38,14 @@ public final class SelfTest {
             db = null; // mục "Cơ sở dữ liệu" sẽ báo lỗi
         }
         SystemCheck.Context ctx = new SystemCheck.Context(server, publicUrl, db, awtScreenInfo(),
-                Path.of("ketqua").toAbsolutePath());
+                AppPaths.results().toAbsolutePath());
         List<SystemCheck.Result> results = SystemCheck.runAll(ctx);
 
         String report = "PocketDock --selftest, "
                 + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")) + "\n\n"
                 + SystemCheck.toText(results);
         try {
-            Path file = Path.of("ketqua", "selftest.txt");
+            Path file = AppPaths.results().resolve("selftest.txt");
             Files.createDirectories(file.getParent());
             Files.writeString(file, report, StandardCharsets.UTF_8);
         } catch (IOException e) {

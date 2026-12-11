@@ -15,14 +15,17 @@ import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
- * Lấy âm thanh đang phát của máy tính qua chương trình phụ PocketDock.AudioHelper.exe (C#, WASAPI loopback)
- * rồi đẩy vào CustomAudioSource. Chương trình phụ ghi ra stdout từng khúc 10 ms, 16-bit, 48 kHz, 2 kênh (1920 byte).
- * Mặc định chỉ bật trên Windows. Biến môi trường POCKETDOCK_AUDIO: "real" ép bật, "test" ép dùng tiếng bíp.
+ * Lấy âm thanh đang phát của máy tính qua chương trình phụ rồi đẩy vào CustomAudioSource:
+ * - Windows: PocketDock.AudioHelper.exe (C#, WASAPI loopback);
+ * - macOS: pocketdock-audio-helper (Swift, ScreenCaptureKit, macOS 13 trở lên).
+ * Chương trình phụ ghi ra stdout từng khúc 10 ms, 16-bit, 48 kHz, 2 kênh (1920 byte).
+ * Mặc định bật trên Windows và macOS. Biến môi trường POCKETDOCK_AUDIO: "real" ép bật, "test" ép dùng tiếng bíp.
  * POCKETDOCK_AUDIO_HELPER: đường dẫn tới chương trình phụ (dùng để thử bằng chương trình phụ giả trên Ubuntu).
  */
 public final class LoopbackAudio {
 
     public static final String HELPER_EXE = "PocketDock.AudioHelper.exe";
+    public static final String HELPER_MAC = "pocketdock-audio-helper";
     static final int CHUNK_BYTES = 1920;
     private static final int SAMPLE_RATE = 48_000;
     private static final int CHANNELS = 2;
@@ -47,7 +50,12 @@ public final class LoopbackAudio {
         String mode = System.getenv("POCKETDOCK_AUDIO");
         if ("test".equalsIgnoreCase(mode)) return false;
         if ("real".equalsIgnoreCase(mode)) return true;
-        return SystemCheck.isWindows();
+        return SystemCheck.isDesktopPlatform();
+    }
+
+    /** Tên file chương trình phụ theo hệ điều hành đang chạy. */
+    public static String helperName() {
+        return SystemCheck.isMac() ? HELPER_MAC : HELPER_EXE;
     }
 
     /** Trả về null nếu không bật hoặc không thấy chương trình phụ (khi đó dùng tiếng bíp như cũ). */
@@ -55,7 +63,7 @@ public final class LoopbackAudio {
         if (!enabled()) return null;
         Path exe = firstExisting(candidates());
         if (exe == null) {
-            EventLog.add("Am thanh: khong thay " + HELPER_EXE + ", dung tieng bip");
+            EventLog.add("Am thanh: khong thay " + helperName() + ", dung tieng bip");
             return null;
         }
         EventLog.add("Am thanh: dung chuong trinh phu " + exe);
@@ -63,17 +71,28 @@ public final class LoopbackAudio {
     }
 
     static List<Path> candidates() {
+        return candidates(helperName(), SystemCheck.isMac());
+    }
+
+    static List<Path> candidates(String name, boolean mac) {
         List<Path> list = new ArrayList<>();
         String env = System.getenv("POCKETDOCK_AUDIO_HELPER");
         if (env != null && !env.isBlank()) list.add(Path.of(env));
+        Path bundle = AppPaths.bundleDir(); // thư mục PocketDock (Windows) hoặc PocketDock.app/Contents (macOS)
+        if (bundle != null) list.add(bundle.resolve("audio-helper").resolve(name));
         String home = System.getProperty("java.home");
         if (home != null) {
             Path parent = Path.of(home).getParent(); // thư mục PocketDock khi chạy bản đóng gói jpackage
-            if (parent != null) list.add(parent.resolve("audio-helper").resolve(HELPER_EXE));
+            if (parent != null) list.add(parent.resolve("audio-helper").resolve(name));
         }
         Path cwd = Path.of(System.getProperty("user.dir", "."));
-        list.add(cwd.resolve("audio-helper").resolve(HELPER_EXE));
-        list.add(cwd.resolve("../audio-helper/publish").resolve(HELPER_EXE));
+        list.add(cwd.resolve("audio-helper").resolve(name));
+        if (mac) {
+            list.add(cwd.resolve("audio-helper-mac/build").resolve(name));    // chạy từ desktop/
+            list.add(cwd.resolve("../audio-helper-mac/build").resolve(name)); // chạy từ desktop/app (gradle run)
+        } else {
+            list.add(cwd.resolve("../audio-helper/publish").resolve(name));
+        }
         return list;
     }
 

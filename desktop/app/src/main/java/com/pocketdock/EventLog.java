@@ -10,14 +10,15 @@ import java.time.format.DateTimeFormatter;
 
 /** Nhật ký sự kiện, dùng để ghi lại thử nghiệm khóa màn hình: ketqua/m4-nhat-ky.txt */
 public final class EventLog {
-    private static final Path FILE = Path.of("ketqua", "m4-nhat-ky.txt");
+    private static Path file() { return AppPaths.results().resolve("m4-nhat-ky.txt"); }
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss");
 
     private EventLog() {}
 
     public static synchronized void add(String text) {
         try {
-            Files.createDirectories(FILE.getParent());
+            Path FILE = file();
+            Files.createDirectories(FILE.toAbsolutePath().getParent());
             String line = LocalTime.now().format(TIME) + "  " + text + System.lineSeparator();
             Files.writeString(FILE, line, StandardCharsets.UTF_8,
                     StandardOpenOption.CREATE, StandardOpenOption.APPEND);

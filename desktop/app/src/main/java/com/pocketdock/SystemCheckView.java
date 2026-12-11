@@ -62,6 +62,22 @@ public final class SystemCheckView {
         closeButton.setOnAction(e -> stage.hide());
 
         HBox buttons = new HBox(8, runButton, copyButton, exportButton, closeButton);
+        if (SystemCheck.isMac()) {
+            Button permissions = new Button("Cấp quyền macOS");
+            permissions.setOnAction(e -> {
+                permissions.setDisable(true);
+                Thread t = new Thread(() -> {
+                    String text = MacChecks.requestPermissions();
+                    Platform.runLater(() -> {
+                        summary.setText(text);
+                        permissions.setDisable(false);
+                    });
+                }, "mac-permissions");
+                t.setDaemon(true);
+                t.start();
+            });
+            buttons.getChildren().add(3, permissions);
+        }
         Label intro = new Label("Báo cáo cho biết máy còn thiếu gì để PocketDock chạy được.");
         VBox root = new VBox(8, intro, summary, output, buttons);
         root.setPadding(new Insets(12));

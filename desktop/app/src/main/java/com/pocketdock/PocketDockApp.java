@@ -147,13 +147,19 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                 PUBLIC_URL = profile.publicUrl();
                 sessionCommands = new SessionCommands(null, profile.environment());
                 startConnected();
+            }, () -> {
+                // macOS: "Chạy trên máy này" đã bật máy chủ và đường hầm bằng AutoStack
+                SERVER = env("POCKETDOCK_SERVER", "http://localhost:8081");
+                PUBLIC_URL = env("POCKETDOCK_PUBLIC_URL", SERVER);
+                sessionCommands = new SessionCommands();
+                startConnected();
             });
             if (launcherCheck) Platform.runLater(() -> {
                 try {
                     if (!stage.isShowing() || stage.getScene().lookup("#server-address") == null)
                         throw new IllegalStateException("Startup screen did not open");
-                    java.nio.file.Files.createDirectories(Path.of("ketqua"));
-                    java.nio.file.Files.writeString(Path.of("ketqua", "launcher.txt"), "OK: startup screen opened\n");
+                    java.nio.file.Files.createDirectories(AppPaths.results());
+                    java.nio.file.Files.writeString(AppPaths.results().resolve("launcher.txt"), "OK: startup screen opened\n");
                 } catch (Exception error) { throw new RuntimeException(error); }
                 finally { Platform.exit(); }
             });
@@ -762,7 +768,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                 Rectangle2D screen = Screen.getPrimary().getBounds();
                 String screenInfo = (int) screen.getWidth() + "x" + (int) screen.getHeight()
                         + ", phóng " + Math.round(Screen.getPrimary().getOutputScaleX() * 100) + "%";
-                return new SystemCheck.Context(SERVER, PUBLIC_URL, db, screenInfo, Path.of("ketqua").toAbsolutePath());
+                return new SystemCheck.Context(SERVER, PUBLIC_URL, db, screenInfo, AppPaths.results().toAbsolutePath());
             });
         }
         checkView.show();

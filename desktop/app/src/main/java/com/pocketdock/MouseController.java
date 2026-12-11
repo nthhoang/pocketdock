@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Điều khiển chuột thật bằng java.awt.Robot theo tọa độ chạm từ điện thoại.
- * Mặc định chỉ bật trên Windows. Biến môi trường POCKETDOCK_MOUSE: "real" ép bật, "off" hoặc "test" ép tắt.
+ * Mặc định bật trên Windows và macOS (macOS cần quyền Trợ năng/Accessibility). Biến môi trường POCKETDOCK_MOUSE: "real" ép bật, "off" hoặc "test" ép tắt.
  * Mọi thao tác Robot chạy trên một luồng riêng để không làm đứng giao diện.
  * Robot không điều khiển được cửa sổ đang chạy bằng quyền quản trị.
  */
@@ -43,7 +43,7 @@ public final class MouseController {
         String mode = System.getenv("POCKETDOCK_MOUSE");
         if ("off".equalsIgnoreCase(mode) || "test".equalsIgnoreCase(mode)) return false;
         if ("real".equalsIgnoreCase(mode)) return true;
-        return SystemCheck.isWindows();
+        return SystemCheck.isDesktopPlatform();
     }
 
     /** Trả về null nếu không bật hoặc không tạo được Robot (khi đó chỉ ghi log). */

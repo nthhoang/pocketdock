@@ -8,7 +8,7 @@ import java.util.List;
 
 /**
  * Chụp màn hình thật bằng VideoDesktopSource của webrtc-java (cách gọi lấy từ bộ thử W1).
- * Mặc định chỉ bật trên Windows. Biến môi trường POCKETDOCK_SCREEN: "real" ép dùng, "test" ép dùng hình thử.
+ * Mặc định bật trên Windows và macOS (macOS cần quyền Ghi màn hình). Biến môi trường POCKETDOCK_SCREEN: "real" ép dùng, "test" ép dùng hình thử.
  * Nếu không tạo được thì tryCreate trả về null và ứng dụng dùng hình thử như cũ.
  */
 public final class ScreenCapture {
@@ -27,7 +27,7 @@ public final class ScreenCapture {
         String mode = System.getenv("POCKETDOCK_SCREEN");
         if ("test".equalsIgnoreCase(mode)) return false;
         if ("real".equalsIgnoreCase(mode)) return true;
-        return SystemCheck.isWindows();
+        return SystemCheck.isDesktopPlatform();
     }
 
     /** Phải gọi sau khi đã tạo PeerConnectionFactory (RtcRuntime.factory()), nếu không bị UnsatisfiedLinkError. */

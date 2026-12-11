@@ -23,7 +23,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
 /**
- * Chế độ "PocketDock.exe --auto": tự bật máy chủ (bản đóng gói đi kèm) và đường hầm HTTPS cloudflared,
+ * Chế độ "PocketDock.exe --auto" (Windows) hoặc nút "Chạy trên máy này" (macOS): tự bật máy chủ (bản đóng gói đi kèm)
+ * và đường hầm HTTPS cloudflared,
  * lấy địa chỉ trycloudflare.com cho điện thoại rồi cho ứng dụng dùng địa chỉ đó. Đóng ứng dụng thì tắt cả hai.
  * Không cần gõ lệnh từng bước như khi phát triển.
  *
@@ -35,12 +36,15 @@ public final class AutoStack {
     static final String SERVER_SCRIPT = "pocketdock-server";
     private static final String CLOUDFLARED_WINDOWS_URL =
             "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
+    private static final String CLOUDFLARED_RELEASES =
+            "https://github.com/cloudflare/cloudflared/releases/latest/download/";
 
     private static volatile String serverUrl;
     private static volatile String publicUrl;
     private static volatile Process serverProcess;
     private static volatile Process tunnelProcess;
     private static volatile boolean hookAdded;
+    private static volatile boolean tunnelRegistered;
 
     private AutoStack() {}
 
@@ -107,8 +111,20 @@ public final class AutoStack {
         String url = startTunnel(cloudflared, port);
         log("Tu dong: dia chi cho dien thoai: " + url);
         if (!"1".equals(env.get("POCKETDOCK_AUTO_NO_PUBLIC_CHECK"))) {
+            if (SystemCheck.isMac()) {
+                // macOS nhớ cả kết quả "không có tên miền" (DNS âm) nếu hỏi quá sớm, khi bản ghi trycloudflare chưa kịp có.
+                // Chờ vài giây trước lần hỏi đầu để không làm hỏng bộ đệm DNS của máy.
+                sleepQuietly(8000);
+            }
             if (!waitHealth(url, 60_000, tunnelProcess)) {
-                throw new IOException("Dia chi " + url + " chua mo duoc sau 60 giay, hay kiem tra Internet");
+                Process t = tunnelProcess;
+                if (SystemCheck.isMac() && t != null && t.isAlive() && tunnelRegistered) {
+                    // Điện thoại dùng DNS riêng nên vẫn mở được; chỉ máy Mac này chưa phân giải được tên miền mới.
+                    log("Tu dong: may Mac chua phan giai duoc " + url + " (bo dem DNS cua macOS), nhung cloudflared"
+                            + " da dang ky duong ham nen van tiep tuc; dien thoai se mo duoc");
+                } else {
+                    throw new IOException("Dia chi " + url + " chua mo duoc sau 60 giay, hay kiem tra Internet");
+                }
             }
         }
         serverUrl = local;
@@ -136,6 +152,7 @@ public final class AutoStack {
         }
         pb.redirectErrorStream(true);
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logPath("may-chu.log").toFile()));
+        if (SystemCheck.isMac()) pb.directory(logPath("may-chu.log").toAbsolutePath().getParent().toFile());
         serverProcess = pb.start();
         log("Tu dong: da chay may chu tu " + home);
     }
@@ -145,6 +162,7 @@ public final class AutoStack {
         pb.redirectErrorStream(true);
         Process p = pb.start();
         tunnelProcess = p;
+        tunnelRegistered = false;
         CompletableFuture<String> found = new CompletableFuture<>();
         Path logFile = logPath("duong-ham.log");
         Thread reader = new Thread(() -> {
@@ -158,6 +176,7 @@ public final class AutoStack {
                     out.flush();
                     String u = TunnelUrl.find(line);
                     if (u != null) found.complete(u);
+                    if (line.contains("Registered tunnel connection")) tunnelRegistered = true;
                 }
             } catch (IOException ignored) {
                 // ống dẫn đóng
@@ -203,8 +222,55 @@ public final class AutoStack {
         for (Path p : candidates) {
             if (Files.isRegularFile(p)) return p.toAbsolutePath().normalize();
         }
+        if (SystemCheck.isMac()) {
+            // Ứng dụng mở từ Finder không có PATH của Terminal: thử thêm chỗ Homebrew hay cài
+            for (String dir : new String[] {"/opt/homebrew/bin", "/usr/local/bin"}) {
+                Path p = Path.of(dir, exe);
+                if (Files.isRegularFile(p)) return p;
+            }
+            return downloadCloudflaredMac(toolsDir().resolve(exe));
+        }
         if (SystemCheck.isWindows()) return downloadCloudflared(toolsDir().resolve(exe));
         throw new IOException("Chua thay cloudflared. Hay cai cloudflared hoac dat POCKETDOCK_CLOUDFLARED");
+    }
+
+    /** Tên gói cloudflared cho macOS theo kiến trúc chip (Apple Silicon hoặc Intel). */
+    static String macCloudflaredAsset(String osArch) {
+        String a = osArch == null ? "" : osArch.toLowerCase(java.util.Locale.ROOT);
+        return (a.contains("aarch64") || a.contains("arm64")) ? "cloudflared-darwin-arm64.tgz" : "cloudflared-darwin-amd64.tgz";
+    }
+
+    /** macOS: tải gói .tgz của cloudflared rồi giải nén bằng tar có sẵn của hệ thống. */
+    private static Path downloadCloudflaredMac(Path target) throws IOException {
+        String asset = macCloudflaredAsset(System.getProperty("os.arch"));
+        log("Tu dong: chua co cloudflared, dang tai " + asset + " tu GitHub (lan dau co the mat vai phut)");
+        Files.createDirectories(target.getParent());
+        Path tgz = target.resolveSibling(asset);
+        HttpClient client = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.ALWAYS)
+                .connectTimeout(Duration.ofSeconds(20)).build();
+        HttpRequest request = HttpRequest.newBuilder(URI.create(CLOUDFLARED_RELEASES + asset))
+                .timeout(Duration.ofMinutes(5)).GET().build();
+        try {
+            HttpResponse<Path> response = client.send(request, HttpResponse.BodyHandlers.ofFile(tgz));
+            if (response.statusCode() != 200 || Files.size(tgz) < 1_000_000) {
+                Files.deleteIfExists(tgz);
+                throw new IOException("Tai cloudflared khong thanh cong (ma " + response.statusCode() + ")");
+            }
+            Process tar = new ProcessBuilder("tar", "-xzf", tgz.toString(), "-C", target.getParent().toString())
+                    .redirectErrorStream(true).start();
+            if (!tar.waitFor(60, TimeUnit.SECONDS) || tar.exitValue() != 0) {
+                throw new IOException("Giai nen cloudflared khong thanh cong");
+            }
+            Files.deleteIfExists(tgz);
+            if (!Files.isRegularFile(target)) throw new IOException("Goi tai ve khong co file cloudflared");
+            target.toFile().setExecutable(true);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("Bi ngat khi tai cloudflared");
+        }
+        log("Tu dong: da tai cloudflared vao " + target);
+        return target;
     }
 
     private static Path downloadCloudflared(Path target) throws IOException {
@@ -292,11 +358,7 @@ public final class AutoStack {
 
     /** Thư mục PocketDock khi chạy bản đóng gói (cha của thư mục runtime); không phải bản đóng gói thì null. */
     private static Path bundleDir() {
-        String home = System.getProperty("java.home");
-        if (home == null) return null;
-        Path runtime = Path.of(home);
-        return (runtime.getFileName() != null && "runtime".equalsIgnoreCase(runtime.getFileName().toString()))
-                ? runtime.getParent() : null;
+        return AppPaths.bundleDir(); // Windows: cha của runtime; macOS: PocketDock.app/Contents
     }
 
     private static Path cwd() {
@@ -308,7 +370,7 @@ public final class AutoStack {
     }
 
     private static Path logPath(String name) throws IOException {
-        Path dir = Path.of("ketqua");
+        Path dir = AppPaths.results();
         Files.createDirectories(dir);
         return dir.resolve(name);
     }
@@ -341,6 +403,14 @@ public final class AutoStack {
             }
         }
         return false;
+    }
+
+    private static void sleepQuietly(long ms) {
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     private static void kill(Process p) {

@@ -42,8 +42,14 @@ public final class SystemCheck {
         out.add(safe("Thư mục nhật ký", () -> checkLogDir(ctx.logDir())));
         out.add(safe("Màn hình", () -> checkScreen(ctx.screenInfo())));
         out.add(safe("Mạng nội bộ (Wi-Fi)", SystemCheck::checkLan));
-        out.addAll(windowsParts());
+        out.addAll(platformParts());
         return out;
+    }
+
+    /** Các mục riêng theo hệ điều hành: Windows và macOS có bộ kiểm tra thật, hệ khác báo không áp dụng. */
+    static List<Result> platformParts() {
+        if (isMac()) return MacChecks.all();
+        return windowsParts();
     }
 
     private static Result safe(String name, Supplier<Result> check) {
@@ -67,8 +73,13 @@ public final class SystemCheck {
         String detail = System.getProperty("os.name") + " " + System.getProperty("os.version")
                 + " (" + System.getProperty("os.arch") + ")";
         if (isWindows()) return new Result("Hệ điều hành", Status.OK, detail, "");
+        if (isMac()) {
+            if (macAtLeast(System.getProperty("os.version"), 13)) return new Result("Hệ điều hành", Status.OK, detail, "");
+            return new Result("Hệ điều hành", Status.WARN, detail,
+                    "Lấy âm thanh máy Mac cần macOS 13 (Ventura) trở lên. Các chức năng khác vẫn chạy.");
+        }
         return new Result("Hệ điều hành", Status.WARN, detail,
-                "Bản chạy đầy đủ chỉ hỗ trợ Windows 10/11. Trên hệ điều hành này chỉ dùng để phát triển.");
+                "Bản chạy đầy đủ hỗ trợ Windows 10/11 và macOS 13 trở lên. Trên hệ điều hành này chỉ dùng để phát triển.");
     }
 
     /** Nạp thật thư viện mã gốc của WebRTC (cùng bộ nhà máy mà ứng dụng dùng khi nối). */
@@ -198,6 +209,27 @@ public final class SystemCheck {
 
     public static boolean isWindows() {
         return System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    }
+
+    public static boolean isMac() {
+        String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
+        return os.contains("mac") || os.contains("darwin");
+    }
+
+    /** Windows và macOS là hai hệ điều hành có đủ chức năng thật (chụp màn hình, chuột, âm thanh). */
+    public static boolean isDesktopPlatform() {
+        return isWindows() || isMac();
+    }
+
+    /** So phiên bản macOS dạng "14.5" hoặc "10.15.7" với số chính tối thiểu. */
+    static boolean macAtLeast(String version, int major) {
+        if (version == null) return false;
+        try {
+            String first = version.trim().split("\\.")[0];
+            return Integer.parseInt(first) >= major;
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     /** Tên card mạng ảo (Docker, cầu nối, máy ảo) không phải mạng Wi-Fi mà điện thoại dùng. */

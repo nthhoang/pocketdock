@@ -28,13 +28,13 @@ public final class RtcRuntime {
     }
 
     /**
-     * Trên Windows: tạo bộ âm thanh riêng và đặt thiết bị phát là VB-Cable (CABLE Input),
-     * để tiếng micro từ điện thoại đi vào ứng dụng họp. Không thấy VB-Cable hoặc lỗi thì dùng loa mặc định.
+     * Trên Windows/macOS: tạo bộ âm thanh riêng và đặt thiết bị phát là VB-Cable (CABLE Input) hoặc BlackHole,
+     * để tiếng micro từ điện thoại đi vào ứng dụng họp. Không thấy thiết bị ảo hoặc lỗi thì dùng loa mặc định.
      * Hệ điều hành khác: giữ cách cũ.
      */
     private static PeerConnectionFactory createFactory() {
         if (!MicRouting.enabled()) {
-            micRoute = "Loa mặc định (không bật đưa tiếng vào VB-Cable)";
+            micRoute = "Loa mặc định (không bật đưa tiếng vào " + MicRouting.virtualCableName() + ")";
             return new PeerConnectionFactory();
         }
         AudioDeviceModule module = null;

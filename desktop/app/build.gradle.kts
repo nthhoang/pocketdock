@@ -10,13 +10,15 @@ val fxVersion = "21.0.7"
 val rtcVersion = "0.20.0"
 
 val osName = System.getProperty("os.name").lowercase()
-val osArch = System.getProperty("os.arch").lowercase()
+// Có thể ép kiến trúc khi đóng gói cho máy khác: ./gradlew -Ppocketdock.arch=x86_64 (Mac Intel) hoặc aarch64
+val osArch = ((findProperty("pocketdock.arch") as String?) ?: System.getProperty("os.arch")).lowercase()
 val isArm = osArch.contains("aarch64") || osArch.contains("arm64")
 
+// JavaFX: bản "mac" chỉ có mã x86_64; Mac chip Apple (M1/M2/M3...) cần "mac-aarch64"
 val fxPlatform = when {
     osName.contains("win") -> "win"
-    osName.contains("mac") -> "mac"
-    else -> "linux"
+    osName.contains("mac") -> if (isArm) "mac-aarch64" else "mac"
+    else -> if (isArm) "linux-aarch64" else "linux"
 }
 val rtcClassifier = when {
     osName.contains("win") -> if (isArm) "windows-aarch64" else "windows-x86_64"

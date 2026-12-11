@@ -1,0 +1,59 @@
+name: build-macos
+on:
+  push:
+    paths:
+      - 'desktop/**'
+      - 'server/**'
+      - 'rmi-api/**'
+      - 'web/**'
+      - 'tests/**'
+      - '.github/workflows/build-macos.yml'
+  workflow_dispatch:
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14      # Mac chip Apple (arm64)
+            name: PocketDock-macos-arm64
+          - runner: macos-13      # Mac Intel (x86_64)
+            name: PocketDock-macos-intel
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Kiểm thử ghép nối và nối lại trên trình duyệt
+        run: node --test ../tests/web-signaling.test.cjs
+
+      - name: Kiểm thử máy chủ
+        run: cd ../server && ./gradlew test
+
+      - name: Build và chạy test ứng dụng máy tính
+        run: ./gradlew build
+
+      - name: Đóng gói PocketDock.app và DMG
+        run: ./pack-mac/build-mac.sh
+
+      - name: Chạy thử bản đóng gói (--selftest)
+        run: |
+          cd dist
+          PocketDock.app/Contents/MacOS/PocketDock --selftest || echo "selftest thoat voi ma $? (CI khong co quyen/server)"
+          cat ~/Library/Logs/PocketDock/selftest.txt 2>/dev/null || cat ketqua/selftest.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: desktop/dist/PocketDock-macos.dmg

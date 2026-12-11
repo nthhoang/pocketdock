@@ -6,7 +6,7 @@
 
 ## Đồ án làm gì
 
-Nhiều khi ta có sẵn một chiếc điện thoại hoặc máy tính bảng nhưng không dùng đến. PocketDock cho phép dùng chúng như các thiết bị đi kèm của máy tính Windows:
+Nhiều khi ta có sẵn một chiếc điện thoại hoặc máy tính bảng nhưng không dùng đến. PocketDock cho phép dùng chúng như các thiết bị đi kèm của máy tính Windows hoặc MacBook (macOS):
 
 - **Màn hình phụ:** hiện lại hình màn hình máy tính trên điện thoại, chạm vào màn hình điện thoại để điều khiển con trỏ chuột.
 - **Loa:** phát âm thanh của máy tính ra điện thoại.
@@ -26,13 +26,13 @@ Hai nút này không tắt micro điện thoại, webcam hay màn hình. Phần 
 
 Khung xem webcam trên máy tính áp dụng thông tin xoay của từng khung hình WebRTC, giữ đúng hướng khi điện thoại dựng dọc hoặc xoay ngang. Tùy chọn **Lật ngang** lật hình sau khi đã chỉnh hướng.
 
-Để đưa webcam và micro của điện thoại vào các ứng dụng họp như Zoom hoặc Teams, đồ án dùng hai phần mềm có sẵn là OBS Virtual Camera và VB-Cable, không tự viết trình điều khiển.
+Để đưa webcam và micro của điện thoại vào các ứng dụng họp như Zoom hoặc Teams, đồ án dùng các phần mềm có sẵn là OBS Virtual Camera và VB-Cable (Windows) hoặc BlackHole (macOS), không tự viết trình điều khiển.
 
 ## Phạm vi
 
-Có làm: máy tính Windows 10/11; iPhone, iPad (iOS 16.4 trở lên) và điện thoại Android qua trình duyệt; cùng mạng Wi-Fi (đã cấu hình STUN; TURN dự phòng chưa triển khai); mỗi lần một điện thoại; bốn chức năng nêu trên.
+Có làm: máy tính Windows 10/11 và macOS 13 trở lên (Mac chip Apple hoặc Intel); iPhone, iPad (iOS 16.4 trở lên) và điện thoại Android qua trình duyệt; cùng mạng Wi-Fi (đã cấu hình STUN; TURN dự phòng chưa triển khai); mỗi lần một điện thoại; bốn chức năng nêu trên.
 
-Không làm: màn hình mở rộng thật, trình điều khiển ảo tự viết, macOS, Linux (Ubuntu chỉ dùng để lập trình), nhiều thiết bị cùng lúc.
+Không làm: màn hình mở rộng thật, trình điều khiển ảo tự viết, Linux (Ubuntu chỉ dùng để lập trình), nhiều thiết bị cùng lúc.
 
 ## Tình hình hiện tại
 
@@ -54,7 +54,10 @@ pocketdock/
 ├── rmi-api/          Giao diện Java RMI và kiểu dữ liệu dùng chung giữa máy chủ, máy tính
 ├── web/              Trang web mở trên điện thoại (HTML, CSS, JavaScript)
 ├── desktop/          Ứng dụng máy tính (Java, JavaFX, webrtc-java)
-│   └── audio-helper/ Chương trình phụ C# lấy âm thanh máy tính, và bản giả để thử trên Ubuntu
+│   ├── audio-helper/ Chương trình phụ C# lấy âm thanh máy tính Windows, và bản giả để thử trên Ubuntu
+│   ├── audio-helper-mac/ Chương trình phụ Swift lấy âm thanh máy Mac (ScreenCaptureKit)
+│   ├── pack/         File chạy nhanh và hướng dẫn cho bản Windows
+│   └── pack-mac/     Script đóng gói PocketDock.app/DMG và hướng dẫn cho macOS
 ├── w1/               Các chương trình thử nhỏ chạy trên Windows (đợt thử W1)
 ├── docs/             Tài liệu (giao thức tin nhắn)
 └── .github/          Quy trình dựng bản chạy trên Windows
@@ -66,6 +69,34 @@ pocketdock/
 - Máy chủ: Kotlin 2.3, Ktor 3.5 (Netty, WebSocket).
 - Trang web: HTML, CSS, JavaScript thuần, không dùng framework.
 - Windows: chương trình phụ C# (.NET Framework 4.8, NAudio) để lấy âm thanh; đóng gói bằng jpackage trên GitHub Actions.
+- macOS: chương trình phụ Swift (ScreenCaptureKit, macOS 13+) để lấy âm thanh và đọc quyền hệ thống; đóng gói `PocketDock.app`/DMG bằng jpackage.
+
+## Bản macOS (MacBook)
+
+Nhánh `macos` bổ sung macOS mà vẫn giữ nguyên toàn bộ phần Windows. Cùng một mã nguồn chạy được cả hai hệ điều hành; phần riêng của từng hệ được chọn lúc chạy.
+
+| Chức năng | Windows | macOS |
+|---|---|---|
+| Chụp màn hình | webrtc-java | webrtc-java (cần quyền **Ghi màn hình**) |
+| Điều khiển chuột bằng chạm | `java.awt.Robot` | `java.awt.Robot` (cần quyền **Trợ năng**) |
+| Âm thanh máy tính → điện thoại | `PocketDock.AudioHelper.exe` (C#, WASAPI) | `pocketdock-audio-helper` (Swift, ScreenCaptureKit), tự bỏ tiếng của chính PocketDock để không vọng lại |
+| Micro điện thoại → ứng dụng họp | VB-Cable (`CABLE Input`) | BlackHole (`BlackHole 2ch`) |
+| Webcam điện thoại → ứng dụng họp | OBS Virtual Camera | OBS Virtual Camera |
+| Chạy tất cả trên một máy | `Chay-Cung-May.bat` / `--auto` | Nút **Chạy trên máy Mac này** / `./chay-mac.sh` |
+| Bản đóng gói | `PocketDock.exe` | `PocketDock.app`, `PocketDock-macos.dmg` |
+
+**Đóng gói trên Mac** (cần JDK 21 và Xcode Command Line Tools):
+
+```bash
+desktop/pack-mac/build-mac.sh
+open desktop/dist/PocketDock.app
+```
+
+Kết quả là `desktop/dist/PocketDock.app` và `desktop/dist/PocketDock-macos.dmg`, đã có Java, JavaFX, WebRTC, máy chủ, trang web và chương trình phụ âm thanh. GitHub Actions (`build-macos.yml`) dựng DMG cho Mac chip Apple và Mac Intel.
+
+**Chạy từ mã nguồn trên Mac**: `./chay-mac.sh` (tự bật máy chủ + cloudflared + ứng dụng) hoặc `./chay-mac.sh --launcher` (nhập IP server Linux). `./chay-server.sh` cũng chạy được trên Mac nếu đã có cloudflared.
+
+**Lần đầu trên Mac**: bấm **Cấp quyền macOS**, bật PocketDock trong *Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Ghi màn hình & âm thanh hệ thống* và *Trợ năng*, rồi thoát hẳn (Cmd+Q) và mở lại. Khi chạy bằng Terminal thì cấp quyền cho Terminal. App ký ad-hoc, chưa notarize; nếu macOS chặn, chạy `xattr -dr com.apple.quarantine /Applications/PocketDock.app`. Khi mở từ Finder, nhật ký nằm ở `~/Library/Logs/PocketDock`. Chi tiết xem [desktop/pack-mac/HUONG-DAN-MAC.txt](desktop/pack-mac/HUONG-DAN-MAC.txt).
 
 ## Chạy nhanh: Linux làm server, Windows mở ứng dụng
 
@@ -208,14 +239,14 @@ Mặc định `PocketDock.exe` và `Chay-PocketDock.bat` mở màn hình nhập 
 | `POCKETDOCK_SCREEN` | `real` ép chụp màn hình thật, `test` ép dùng hình thử | tự chọn theo hệ điều hành |
 | `POCKETDOCK_MOUSE` | `real` ép điều khiển chuột thật, `off` ép tắt | tự chọn theo hệ điều hành |
 | `POCKETDOCK_AUDIO` | `real` ép lấy âm thanh máy tính, `test` ép dùng tiếng bíp | tự chọn theo hệ điều hành |
-| `POCKETDOCK_AUDIO_HELPER` | Đường dẫn tới chương trình phụ lấy âm thanh | tự tìm |
-| `POCKETDOCK_MIC_ROUTE` | `real` ép đưa tiếng micro vào VB-Cable, `off` ép tắt | tự chọn theo hệ điều hành |
-| `POCKETDOCK_MIC_OUT` | Đoạn tên thiết bị phát nhận tiếng micro | `CABLE Input` |
+| `POCKETDOCK_AUDIO_HELPER` | Đường dẫn tới chương trình phụ lấy âm thanh (`.exe` trên Windows, `pocketdock-audio-helper` trên macOS) | tự tìm |
+| `POCKETDOCK_MIC_ROUTE` | `real` ép đưa tiếng micro vào VB-Cable/BlackHole, `off` ép tắt | tự chọn theo hệ điều hành |
+| `POCKETDOCK_MIC_OUT` | Đoạn tên thiết bị phát nhận tiếng micro | `CABLE Input` (Windows), `BlackHole` (macOS) |
 | `POCKETDOCK_AUTO` | `1` giống thêm `--auto`: tự bật máy chủ và đường hầm | tắt |
 | `POCKETDOCK_SERVER_HOME` | Thư mục máy chủ đã build, dùng cho `--auto` | tự tìm |
-| `POCKETDOCK_CLOUDFLARED` | Đường dẫn cloudflared, dùng cho `--auto` | tự tìm hoặc tự tải (Windows) |
+| `POCKETDOCK_CLOUDFLARED` | Đường dẫn cloudflared, dùng cho `--auto` | tự tìm hoặc tự tải (Windows, macOS) |
 
-"Tự chọn theo hệ điều hành" nghĩa là bật trên Windows và tắt trên hệ điều hành khác. Chất lượng chụp màn hình (720p hoặc 1080p) chọn trong tab Cài đặt của ứng dụng.
+"Tự chọn theo hệ điều hành" nghĩa là bật trên Windows và macOS, tắt trên hệ điều hành khác. Chất lượng chụp màn hình (720p hoặc 1080p) chọn trong tab Cài đặt của ứng dụng.
 
 ## Bảo mật khi ghép nối
 
@@ -243,6 +274,7 @@ Phép đo kiểm tra trên Linux: sau 6.000 vòng tạo/đóng phiên RMI, RSS s
 - Khóa màn hình hoặc chuyển trình duyệt sang nền lâu trên iPhone có thể làm mất kết nối, vì trình duyệt bị hệ điều hành tạm dừng. Hiện giữ phòng 90 giây để nối lại khi trang còn sống.
 - Webcam và micro đưa vào ứng dụng họp phải qua OBS Virtual Camera và VB-Cable.
 - Chương trình điều khiển chuột (Robot của Java) không điều khiển được cửa sổ đang chạy với quyền quản trị.
+- macOS: cần cấp quyền Ghi màn hình và Trợ năng; app ký ad-hoc nên mỗi lần build lại có thể phải bật lại quyền. Lấy âm thanh máy Mac cần macOS 13 trở lên.
 - Chưa có màn hình mở rộng thật, chỉ nhân bản màn hình.
 - Bộ cài chưa được ký số.
 - Linux (Wayland) chưa hỗ trợ chụp màn hình và điều khiển chuột.
