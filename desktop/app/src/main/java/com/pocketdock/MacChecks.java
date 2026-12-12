@@ -175,6 +175,10 @@ final class MacChecks {
         String audioText;
         if (exe == null) {
             audioText = "không thấy " + LoopbackAudio.helperName();
+        } else if (LoopbackAudio.isStreaming()) {
+            // Đang truyền âm thanh nghĩa là ScreenCaptureKit đã chạy tốt; mở thêm luồng thử sẽ làm đứt luồng đang dùng.
+            verdict = "đang truyền âm thanh máy sang điện thoại";
+            audioText = "lấy được âm thanh máy (" + verdict + ")";
         } else {
             String probe = run(exe, 12, "--probe");
             verdict = WindowsChecks.probeVerdict(probe);

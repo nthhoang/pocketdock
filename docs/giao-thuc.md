@@ -66,12 +66,16 @@ Khi một bên mất kết nối tới máy chủ, máy chủ giữ phòng "tạ
 | `resumed` | máy chủ gửi | Nối lại thành công, kèm mã tiếp tục mới |
 | `resume_rejected` | máy chủ gửi | Không nối lại được; lý do: `not_found`, `bad_token`, `expired`, `too_many_attempts` |
 | `device_back` / `desktop_back` | máy chủ gửi | Bên kia đã quay lại |
+| `restart_request` | điện thoại → máy chủ → máy tính | Báo WebRTC thất bại khi WebSocket vẫn mở, gửi một lần cho đến khi WebRTC kết nối lại |
 | `restart` | máy tính gửi | Yêu cầu điện thoại dựng lại kết nối trực tiếp |
+| `leave` | điện thoại gửi | Kết thúc phiên đã duyệt, thu hồi mã tiếp tục và báo `device_left` để máy tính tạo mã QR mới |
 | `ping` / `pong` | điện thoại hỏi máy chủ | Kiểm tra đường truyền còn sống không |
 
 Desktop giới hạn thời gian mở WebSocket ở 6 giây và chờ xác nhận tạo/nối lại phiên ở 20 giây. Hết thời gian hoặc gửi tin thất bại thì đóng kết nối đó và chuyển sang luồng thử lại. Mỗi kết nối chỉ phát một sự kiện kết thúc; callback đã xếp hàng của kết nối cũ không được cập nhật giao diện của kết nối mới.
 
 Điện thoại chờ tối đa 6 giây để mở WebSocket và 10 giây để nhận trả lời ghép nối/nối lại. Khi nhận `waiting_approval`, thời hạn mạng được hủy để người dùng có thể đọc hộp thoại trên desktop. Các lần thử nối lại luôn bị giới hạn bởi thời điểm hết hạn giữ phòng ban đầu; tin nhắn của socket đã đóng không thể kích hoạt lại phiên.
+
+Khi nhận `restart_request` từ điện thoại đang trong phiên đã duyệt, máy tính có thể gửi `restart` rồi gửi offer mới trong cùng phòng. Webcam và micro đã dùng được mở lại riêng. Nếu trình duyệt từ chối quyền của một thiết bị, trang hiện hướng dẫn bật lại ngay cạnh nút tương ứng.
 
 ## Kênh điều khiển trực tiếp
 
@@ -85,8 +89,63 @@ Sau khi kết nối trực tiếp, hai bên mở một kênh dữ liệu tên `c
 | `system-audio` | Máy tính báo trạng thái truyền tiếng máy tính: `{"t":"system-audio","on":true}` hoặc `false`. Gửi khi kênh mở, khi nhận `hello` và khi người dùng bật/tắt. |
 | `webcam`, `mic` | Điện thoại báo bật hoặc tắt webcam, micro |
 | `ev` | Sự kiện như trang bị ẩn hoặc hiện lại, khóa màn hình |
-| `touch` | Tọa độ chạm: hành động `down`, `move`, `up`, mã ngón tay, `x` và `y` từ 0 đến 1 (tỉ lệ theo hình màn hình), tối đa khoảng 60 tin mỗi giây |
+| `touch` | Tọa độ chạm của từng ngón: hành động `down`, `move`, `up`, mã ngón tay `id`, `x` và `y` từ 0 đến 1 (tỉ lệ theo hình màn hình), tối đa khoảng 60 tin mỗi giây. Máy tính tự nhận ra cử chỉ từ chuỗi này (xem mục "Cử chỉ cảm ứng") |
+| `input-capabilities` | Máy tính báo `version: 1` cho bàn di chuột và bàn phím. Cờ `presentation` bật điều khiển trình chiếu; cờ `permissionStatus` bật kiểm tra quyền. |
+| `input` | Điện thoại gửi thao tác bàn di chuột hoặc bàn phím trong phiên đã duyệt |
+| `input-result` | Máy tính trả `id` của yêu cầu văn bản và `ok` sau khi giao lệnh dán cho hệ điều hành |
+| `input-status-request` / `input-status` | Điện thoại yêu cầu đọc quyền macOS. Máy tính trả `screen` và `accessibility` với giá trị `granted`, `denied` hoặc `unknown`. |
+
+### Bàn di chuột và bàn phím
+
+Các lệnh `input` đi trên kênh `control` có thứ tự. Điện thoại chỉ bật hai chức năng sau khi nhận phiên bản tương thích trên chính kênh hiện tại.
+
+| `action` | Trường đi kèm và ý nghĩa |
+|---|---|
+| `move`, `scroll` | `dx`, `dy` là độ dịch theo hai trục, số nguyên từ −160 đến 160. Cuộn theo chiều ngón tay, tại vị trí con trỏ. |
+| `scroll-end` | Kết thúc cuộn khi nhấc ngón, hủy cử chỉ hoặc đổi chế độ. |
+| `click`, `right-click` | Nhấn rồi nhả nút chuột tại vị trí con trỏ. |
+| `key` | `key` trong danh sách `enter`, `escape`, `tab`, `backspace`, `left`, `right`, `copy`, `paste`. Hai phím cuối dùng Cmd trên macOS và Ctrl trên Windows. |
+| `text` | `id` nguyên dương và `text` từ 1 đến 512 đơn vị UTF-16. Máy tính ghi đoạn văn vào bộ nhớ tạm và phát phím dán tới ứng dụng đang có tiêu điểm. |
+
+Kênh nhận tối đa 4 KiB mỗi tin. Nhật ký của thao tác nhập liệu ghi loại lỗi. Xác nhận báo desktop đã phát tổ hợp phím dán. Nếu kênh mất giữa chừng, điện thoại giữ bản nháp và chờ người dùng kiểm tra ứng dụng đích trước khi gửi lại.
 
 ## Bốn làn hình và tiếng
 
 Máy tính dựng sẵn bốn làn trong đề nghị kết nối, theo thứ tự: hình màn hình (máy tính gửi), tiếng loa (máy tính gửi), hình webcam (điện thoại gửi), tiếng micro (điện thoại gửi), rồi kênh dữ liệu. Nhờ vậy khi điện thoại bật webcam hay micro chỉ cần gắn nguồn vào làn có sẵn, không phải thương lượng lại.
+
+## Cử chỉ cảm ứng
+
+Trên Mac, chạm và chạm đúp mặc định sử dụng thao tác Trợ năng tại điểm chạm. Tùy chọn **Nhấp tương thích** chuyển hai thao tác sang nhấp chuột ở điểm đó và trả con trỏ về vị trí cũ. Bộ cử chỉ cơ bản:
+
+| Trên điện thoại | Trên máy tính |
+|---|---|
+| Chạm một lần | Kích hoạt nút hoặc liên kết tại điểm chạm |
+| Chạm đúp (hai lần cách nhau tối đa 300 ms và 40 px) | Mở menu ngữ cảnh tại điểm chạm lần hai |
+| Hai ngón kéo | Cuộn cửa sổ dưới điểm giữa hai ngón. Nội dung đi theo ngón tay và có quán tính khi nhấc tay. |
+
+Cái giá của chạm đúp: một lần chạm phải chờ 300 ms (hết thời gian chạm đúp) mới được gửi đi để biết có lần chạm thứ hai không. Ba lần chạm liên tiếp là một nhấp phải rồi một nhấp trái. Đặt ngón tay xuống sẽ dừng cuộn quán tính ngay. Nếu nhấc ngón mà vẫn là một lần chạm hợp lệ, trang sẽ gửi thao tác chạm. Ngón thứ hai đặt xuống thì lần chạm của ngón đầu bị hủy.
+
+Kéo một ngón (kéo thả), nhấn giữ (nhấp phải) và chụm/mở hai ngón (thu phóng) đã được viết sẵn trong `web/app.js` và `GestureInput` nhưng đang **tắt** bằng ba cờ `enableDrag`, `enableLongPress`, `enableZoom` trong đối tượng `GESTURE`, để hoàn thiện bộ cơ bản trước.
+
+Trang điện thoại **tự nhận diện cử chỉ** vì trình duyệt biết kích thước ngón tay thật (px CSS), rồi gửi lệnh có nghĩa qua kênh `control`. Máy tính chỉ thực hiện. Tin cũ `touch` (tọa độ từng ngón, di chuyển con trỏ) vẫn được máy tính chấp nhận để tương thích với trang cũ, nhưng trang mới không gửi nữa.
+
+| Tin | Ý nghĩa |
+|---|---|
+| `{"t":"g","k":"tap","x":,"y":}` | Nhấp chuột trái tại (x, y), từ 0 đến 1 theo hình màn hình |
+| `{"t":"g","k":"rclick",...}` | Nhấp chuột phải |
+| `{"t":"g","k":"scroll","dx":,"dy":,"p":"b"\|"c"\|"e","x":,"y":}` | Hai ngón kéo: `dx`, `dy` là tỉ lệ so với cả màn hình; `p` là pha (bắt đầu, đang cuộn, kết thúc); `x`, `y` là điểm giữa hai ngón. Sau khi nhấc tay, điện thoại tự gửi tiếp các tin `scroll` giảm dần (quán tính) với cùng điểm. |
+| `hover`, `dstart`, `drag`, `dend`, `zoom` | Đang tắt trên trang điện thoại; máy tính vẫn hiểu |
+
+Ngưỡng (theo chuẩn Android): ngón dịch quá 10 px CSS thì không còn là chạm; hai ngón cần dịch 10 px mới phân biệt cuộn với thu phóng; tin cuộn gửi theo nhịp vẽ màn hình. Ngón thứ ba bị bỏ qua.
+
+**Trên macOS**, helper tìm điều khiển ở điểm chạm qua API Trợ năng rồi yêu cầu kích hoạt (`AXPress`) hoặc mở menu (`AXShowMenu`). Hai thao tác này giữ nguyên vị trí con trỏ. Điều khiển cần hỗ trợ thao tác tương ứng và PocketDock cần quyền Trợ năng. Cuộn vẫn dùng `CGEvent` theo điểm ảnh, nhắm vào cửa sổ dưới hai ngón và trả con trỏ về vị trí ban đầu khi kết thúc. Nếu helper không hoạt động, chế độ Robot vẫn hỗ trợ cuộn theo từng nấc.
+
+### Vì sao cuộn mượt
+
+Trackpad thật gửi sự kiện cuộn theo điểm ảnh, đều đặn khoảng 100 đến 120 lần mỗi giây, có pha (bắt đầu, đang cuộn, kết thúc) và quán tính. Cảm giác "khựng" thường đến từ ba chỗ, nên mỗi chỗ có một biện pháp:
+
+| Nguyên nhân | Biện pháp |
+|---|---|
+| Tin từ điện thoại đến không đều (đồng hồ trình duyệt, mạng) | Điện thoại gửi theo nhịp vẽ màn hình (`requestAnimationFrame`). Chương trình phụ trên Mac **cộng dồn** các mức cuộn và nhả ra đều 125 lần mỗi giây theo hàm suy giảm mũ (hằng số thời gian 25 ms), như bộ điều khiển trackpad. Đo thử: tin đến cách nhau 5 đến 50 ms, sự kiện ra cách nhau 16 ms đều đặn, tổng quãng cuộn không đổi. |
+| Hình phản hồi trên điện thoại chỉ 30 khung hoặc bị hạ khung khi màn hình đổi nhiều | Hình 720p chạy 60 khung/giây; bộ mã hóa được đặt `MAINTAIN_FRAMERATE` (hạ độ phân giải thay vì hạ khung) và trần bitrate 8 Mbit/s (10 Mbit/s cho 1080p30). Nhật ký ghi thống kê gửi hình mỗi 5 giây (`Gui hinh: ... khung/giay, han che=...`). |
+| Luồng giao diện bận | Cử chỉ được xử lý trên luồng riêng, không chờ luồng JavaFX. Nhật ký ghi thống kê mỗi lần cuộn (`Cuon: ... khoang cach lon nhat ...`) để biết khựng do mạng hay do nơi khác. |

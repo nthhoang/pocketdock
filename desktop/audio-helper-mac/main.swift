@@ -181,9 +181,18 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?
     private let audioQueue = DispatchQueue(label: "pocketdock.audio")
     private let videoQueue = DispatchQueue(label: "pocketdock.video")
-    private(set) var running = false
-    private(set) var faulted = false
+    private let stateLock = NSLock()
+    private var _running = false
+    private var _faulted = false
+    private var cancelled = false
+    var running: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _running }
+    var faulted: Bool { stateLock.lock(); defer { stateLock.unlock() }; return _faulted }
     var formatText = ""
+
+    /// Start đã quá thời gian chờ: nếu luồng vẫn bật được sau đó thì phải tắt ngay, tránh luồng mồ côi ghi chung bộ đệm.
+    private func cancelStart() {
+        stateLock.lock(); cancelled = true; stateLock.unlock()
+    }
 
     init(ring: SampleRing) { self.ring = ring }
 
@@ -229,8 +238,16 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
                 if let err = err {
                     failure = "khong bat dau thu duoc: \(err.localizedDescription)"
                 } else {
+                    self.stateLock.lock()
+                    let late = self.cancelled
+                    if !late { self._running = true }
+                    self.stateLock.unlock()
+                    if late {
+                        s.stopCapture { _ in }
+                        done.signal()
+                        return
+                    }
                     self.stream = s
-                    self.running = true
                     self.formatText = "\(outRate) Hz, 2 kenh, 32 bit float"
                     if !excluded.isEmpty { log("Bo qua tieng cua PocketDock (pid \(parent))") }
                 }
@@ -238,6 +255,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
             }
         }
         if done.wait(timeout: .now() + timeout) == .timedOut {
+            cancelStart()
             return "het thoi gian cho ScreenCaptureKit (\(Int(timeout)) giay)"
         }
         return failure
@@ -249,7 +267,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
         s.stopCapture { _ in done.signal() }
         _ = done.wait(timeout: .now() + 2)
         stream = nil
-        running = false
+        stateLock.lock(); _running = false; stateLock.unlock()
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -259,8 +277,7 @@ final class Capture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         log("Luong thu dung: \(error.localizedDescription)")
-        running = false
-        faulted = true
+        stateLock.lock(); _running = false; _faulted = true; stateLock.unlock()
     }
 }
 
@@ -368,6 +385,398 @@ func runStreaming() -> Int32 {
     }
 }
 
+// MARK: - Che do nhap (--input): nhan lenh tu stdin va gui su kien chuot/cuon bang CGEvent
+
+/// Giu vi tri con tro trong luc chuoi su kien cuon duoc gui den cua so duoi hai ngon tay.
+final class CursorKeeper {
+    private let lock = NSLock()
+    private var holders = 0
+    private var saved: CGPoint?
+    private var pending: DispatchWorkItem?
+
+    init() {
+        // Mac dinh macOS bo qua chuot that 0,25 giay sau moi lan dat lai con tro; tat di de khong lam mat chuot that
+        CGEventSource(stateID: .combinedSessionState)?.localEventsSuppressionInterval = 0
+        CGEventSource(stateID: .hidSystemState)?.localEventsSuppressionInterval = 0
+    }
+
+    func acquire() {
+        lock.lock(); defer { lock.unlock() }
+        pending?.cancel()
+        pending = nil
+        if holders == 0 && saved == nil { saved = CGEvent(source: nil)?.location }
+        holders += 1
+    }
+
+    func release() {
+        lock.lock(); defer { lock.unlock() }
+        holders = max(0, holders - 1)
+        guard holders == 0 else { return }
+        let item = DispatchWorkItem { [weak self] in self?.restore() }
+        pending = item
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.04, execute: item)
+    }
+
+    private func restore() {
+        lock.lock()
+        let point = holders == 0 ? saved : nil
+        if point != nil { saved = nil; pending = nil }
+        lock.unlock()
+        if let p = point { CGWarpMouseCursorPosition(p) }
+    }
+}
+
+/// Phat su kien cuon deu dan theo nhip co dinh (khoang 125 Hz) nhu bo dieu khien trackpad that.
+/// Tin tu dien thoai den khong deu (mang, dong ho trinh duyet), neu chuyen thang thanh su kien cuon thi nhin thay khung.
+/// Thay vao do cac muc di chuyen duoc cong don va nha ra theo ham suy giam mu (hang so thoi gian ~25 ms), nen chuyen dong
+/// luon lien tuc, doi lai tre them khoang mot hai chuc mili giay. Het tin (pha "e") thi nha not phan con lai roi ket thuc cu chi.
+final class ScrollSmoother {
+    private let queue = DispatchQueue(label: "pocketdock.scroll.smoother")
+    private let source: CGEventSource?
+    private let flags: CGEventFlags
+    private let phased: Bool
+    private var timer: DispatchSourceTimer?
+    private var pendingX = 0.0
+    private var pendingY = 0.0
+    private var carryX = 0.0
+    private var carryY = 0.0
+    private var began = false
+    private var endRequested = false
+    private var target: CGPoint?
+    private var sessionOpen = false
+    private let onBegin: (() -> Void)?
+    private let onEnd: (() -> Void)?
+    private var lastTick = DispatchTime.now()
+    private var lastInput = DispatchTime.now()
+    private static let tau = 0.025          // giay: do muot, nho hon thi sat ngon tay nhung de giat
+    private static let tickMs = 8           // ~125 Hz
+    private static let idleEndSeconds = 0.5 // mat tin hieu (khong co pha "e") thi tu ket thuc cu chi
+
+    init(source: CGEventSource?, flags: CGEventFlags, phased: Bool,
+         onBegin: (() -> Void)? = nil, onEnd: (() -> Void)? = nil) {
+        self.source = source
+        self.flags = flags
+        self.phased = phased
+        self.onBegin = onBegin
+        self.onEnd = onEnd
+    }
+
+    /// at: diem man hinh cua hai ngon (cuon tac dong len cua so duoi diem do, khong phai duoi con tro).
+    func push(dx: Double, dy: Double, phase: String, at: CGPoint? = nil) {
+        queue.async {
+            if phase == "b" {
+                // Xả phần còn lại trước khi đổi từ điểm chạm sang vị trí con trỏ hiện tại.
+                self.endGesture()
+            }
+            if let p = at { self.target = p }
+            self.pendingX += dx
+            self.pendingY += dy
+            self.lastInput = DispatchTime.now()
+            if phase == "e" { self.endRequested = true }
+            self.startTimer()
+        }
+    }
+
+    /// Dung khi dong chuong trinh: xa het va ket thuc, cho den khi xong.
+    func finish() {
+        queue.sync {
+            if self.timer != nil || self.began {
+                self.endGesture()
+                self.stopTimer()
+            }
+        }
+    }
+
+    private func startTimer() {
+        if timer != nil { return }
+        lastTick = DispatchTime.now()
+        let t = DispatchSource.makeTimerSource(queue: queue)
+        t.schedule(deadline: .now() + .milliseconds(ScrollSmoother.tickMs),
+                   repeating: .milliseconds(ScrollSmoother.tickMs), leeway: .milliseconds(1))
+        t.setEventHandler { [weak self] in self?.tick() }
+        timer = t
+        t.resume()
+    }
+
+    private func stopTimer() {
+        timer?.cancel()
+        timer = nil
+    }
+
+    private func tick() {
+        let now = DispatchTime.now()
+        let dt = max(0.001, Double(now.uptimeNanoseconds - lastTick.uptimeNanoseconds) / 1e9)
+        lastTick = now
+        if endRequested {
+            endGesture()
+            stopTimer()
+            return
+        }
+        let idle = Double(now.uptimeNanoseconds - lastInput.uptimeNanoseconds) / 1e9
+        if idle > ScrollSmoother.idleEndSeconds && abs(pendingX) < 0.01 && abs(pendingY) < 0.01 {
+            endGesture()
+            stopTimer()
+            return
+        }
+        let f = 1 - exp(-dt / ScrollSmoother.tau)
+        let ex = pendingX * f
+        let ey = pendingY * f
+        pendingX -= ex
+        pendingY -= ey
+        emit(ex, ey, ended: false)
+    }
+
+    private func endGesture() {
+        emit(pendingX, pendingY, ended: false)
+        // Cuộn ngắn vẫn phải có pha bắt đầu trước pha kết thúc.
+        emit(0, 0, ended: true)
+        pendingX = 0
+        pendingY = 0
+        carryX = 0
+        carryY = 0
+        target = nil
+        began = false
+        if sessionOpen { sessionOpen = false; onEnd?() }
+        endRequested = false
+    }
+
+    private func emit(_ dx: Double, _ dy: Double, ended: Bool) {
+        carryX += dx
+        carryY += dy
+        let ix = Int32(carryX.rounded(.towardZero))
+        let iy = Int32(carryY.rounded(.towardZero))
+        carryX -= Double(ix)
+        carryY -= Double(iy)
+        let moved = ix != 0 || iy != 0
+        if !moved && !(ended && began && phased) { return }
+        guard let e = CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2,
+                              wheel1: iy, wheel2: ix, wheel3: 0) else { return }
+        e.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+        if let t = target {
+            if !sessionOpen { sessionOpen = true; onBegin?() }
+            e.location = t
+        }
+        if phased {
+            // CGScrollPhase: began = 1, changed = 2, ended = 4
+            let code: Int64 = ended ? 4 : (began ? 2 : 1)
+            e.setIntegerValueField(.scrollWheelEventScrollPhase, value: code)
+        } else {
+            e.setIntegerValueField(.scrollWheelEventScrollPhase, value: 2)
+        }
+        if !flags.isEmpty { e.flags = flags }
+        e.post(tap: .cghidEventTap)
+        if moved { began = true }
+    }
+}
+
+/// Giao thuc theo dong (toa do la diem man hinh, goc tren trai, giong AWT):
+///   move x y | down x y | drag x y | up x y | click x y | rclick x y
+///   tap x y [mouse|accessibility] | rclick x y [mouse|accessibility]
+///   scroll dx dy phase   (dx, dy: do dich vung nhin; phase b|c|e)
+///   zoom v               (v duong la phong to; gui Ctrl + cuon pixel nhu cu chi chum tren trinh duyet)
+/// Dong dau tien in ra la READY hoac NOACCESS (chua co quyen Tro nang). Thoat khi dong stdin.
+final class InputInjector {
+    private let mouseClicks = ProcessInfo.processInfo.environment["POCKETDOCK_TAP_MODE"] == "mouse"
+    private let source = CGEventSource(stateID: .hidSystemState)
+    private var position = CGPoint.zero
+    private var leftDown = false
+    private var lastClickTime = Date.distantPast
+    private var lastClickPoint = CGPoint.zero
+    private var clickCount = 0
+    private let keeper = CursorKeeper()
+    private lazy var accessibility: AXUIElement = {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.25)
+        return system
+    }()
+    private lazy var scroller = ScrollSmoother(source: source, flags: [], phased: true,
+                                               onBegin: { [keeper] in keeper.acquire() },
+                                               onEnd: { [keeper] in keeper.release() })
+    private lazy var zoomer = ScrollSmoother(source: source, flags: .maskControl, phased: false)
+
+    private func post(_ type: CGEventType, _ button: CGMouseButton, clickState: Int? = nil) {
+        guard let e = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: position, mouseButton: button) else { return }
+        if let c = clickState { e.setIntegerValueField(.mouseEventClickState, value: Int64(c)) }
+        e.post(tap: .cghidEventTap)
+    }
+
+    func move(_ p: CGPoint) {
+        position = p
+        post(leftDown ? .leftMouseDragged : .mouseMoved, .left, clickState: leftDown ? clickCount : nil)
+    }
+
+    func down(_ p: CGPoint) {
+        position = p
+        let now = Date()
+        // macOS nhan ra nhap dup tu truong clickState, nen phai tu dem: trong 0,4 giay va gan nhau thi tang so lan
+        if now.timeIntervalSince(lastClickTime) < 0.4 && hypot(p.x - lastClickPoint.x, p.y - lastClickPoint.y) < 8 {
+            clickCount = min(clickCount + 1, 3)
+        } else {
+            clickCount = 1
+        }
+        lastClickTime = now
+        lastClickPoint = p
+        leftDown = true
+        post(.leftMouseDown, .left, clickState: clickCount)
+    }
+
+    func drag(_ p: CGPoint) {
+        position = p
+        post(.leftMouseDragged, .left, clickState: clickCount)
+    }
+
+    func up(_ p: CGPoint) {
+        position = p
+        post(.leftMouseUp, .left, clickState: clickCount)
+        leftDown = false
+    }
+
+    func tap(_ p: CGPoint, button: CGMouseButton, compatible: Bool?) -> String {
+        let useMouse = compatible ?? mouseClicks
+        let result = useMouse ? clickWithMouse(at: p, button: button)
+            : performAtPoint(button == .right ? kAXShowMenuAction : kAXPressAction, p)
+        switch result {
+        case .success: return useMouse ? "posted" : "applied"
+        case .actionUnsupported, .attributeUnsupported, .notImplemented, .noValue: return "unsupported"
+        case .apiDisabled: return useMouse ? "post-access-denied" : "noaccess"
+        default: return "failed \(result.rawValue)"
+        }
+    }
+
+    func clickAtCursor(button: CGMouseButton) {
+        scroller.finish()
+        guard !leftDown, let point = CGEvent(source: nil)?.location else { return }
+        if button == .left {
+            down(point)
+            up(point)
+        } else {
+            _ = clickWithMouse(at: point, button: button, restoreCursor: false)
+        }
+    }
+
+    private func clickWithMouse(at point: CGPoint, button: CGMouseButton, restoreCursor: Bool = true) -> AXError {
+        guard !leftDown else { return .cannotComplete }
+        guard CGPreflightPostEventAccess() else { return .apiDisabled }
+        let right = button == .right
+        guard let down = CGEvent(mouseEventSource: source, mouseType: right ? .rightMouseDown : .leftMouseDown,
+                                 mouseCursorPosition: point, mouseButton: button),
+              let up = CGEvent(mouseEventSource: source, mouseType: right ? .rightMouseUp : .leftMouseUp,
+                               mouseCursorPosition: point, mouseButton: button) else { return .failure }
+        if restoreCursor {
+            scroller.finish()
+            keeper.acquire()
+        }
+        defer { if restoreCursor { keeper.release() } }
+        for event in [down, up] {
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            event.post(tap: .cghidEventTap)
+        }
+        return .success
+    }
+
+    private func performAtPoint(_ action: String, _ point: CGPoint) -> AXError {
+        var hit: AXUIElement?
+        let hitResult = AXUIElementCopyElementAtPosition(accessibility, Float(point.x), Float(point.y), &hit)
+        guard hitResult == .success else { return hitResult }
+        guard var element = hit else { return .noValue }
+
+        // Hit-testing co the tra ve nhan chu ben trong nut. Tim dieu khien cha gan nhat ho tro lenh.
+        for _ in 0..<8 {
+            var role: CFTypeRef?
+            AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
+            let roleName = role as? String
+            if roleName == kAXWindowRole || roleName == kAXApplicationRole { break }
+
+            var actions: CFArray?
+            let actionList = AXUIElementCopyActionNames(element, &actions)
+            if actionList == .success, (actions as? [String])?.contains(action) == true {
+                let result = AXUIElementPerformAction(element, action as CFString)
+                // Lỗi timeout có thể xuất hiện sau khi ứng dụng đã thực hiện lệnh.
+                // Chỉ tìm lên phần tử cha khi thao tác thực sự không được hỗ trợ.
+                if result != .actionUnsupported && result != .notImplemented { return result }
+            } else if actionList == .apiDisabled || actionList == .cannotComplete {
+                return actionList
+            }
+            if action == kAXPressAction && (roleName == kAXTextFieldRole || roleName == kAXTextAreaRole) {
+                return AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+            }
+            var parent: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, kAXParentAttribute as CFString, &parent) == .success,
+                  let parent = parent, CFGetTypeID(parent) == AXUIElementGetTypeID() else { break }
+            element = unsafeBitCast(parent, to: AXUIElement.self)
+        }
+        return .actionUnsupported
+    }
+
+    func scroll(dx: Double, dy: Double, phase: String, at: CGPoint?) {
+        // CGEvent dùng dấu dương để cuộn lên, ngược chiều tăng tọa độ của vùng nhìn.
+        scroller.push(dx: -dx, dy: -dy, phase: phase, at: at)
+    }
+
+    func zoom(_ v: Double) {
+        // Ctrl + cuon pixel la quy uoc thu phong cua Chrome va cac trinh duyet khac (wheel1 duong la phong to)
+        zoomer.push(dx: 0, dy: v, phase: "c")
+    }
+
+    func releaseAll() {
+        if leftDown { up(position) }
+        scroller.finish()
+        zoomer.finish()
+    }
+}
+
+func runInput() -> Int32 {
+    signal(SIGPIPE, SIG_IGN)
+    guard AXIsProcessTrusted() else {
+        print("NOACCESS"); fflush(stdout)
+        return 3
+    }
+    print("READY"); fflush(stdout)
+    let injector = InputInjector()
+    while let line = readLine() {
+        let parts = line.split(separator: " ").map(String.init)
+        guard let cmd = parts.first else { continue }
+        func num(_ i: Int) -> Double? { i < parts.count ? Double(parts[i]) : nil }
+        switch cmd {
+        case "move", "down", "drag", "up", "click", "tap", "rclick":
+            guard let x = num(1), let y = num(2) else { continue }
+            let p = CGPoint(x: x, y: y)
+            switch cmd {
+            case "move": injector.move(p)
+            case "down": injector.down(p)
+            case "drag": injector.drag(p)
+            case "up": injector.up(p)
+            default:
+                let compatible: Bool?
+                switch parts.dropFirst(3).first {
+                case "mouse": compatible = true
+                case "accessibility": compatible = false
+                default: compatible = nil
+                }
+                let status = injector.tap(p, button: cmd == "rclick" ? .right : .left, compatible: compatible)
+                print("TAP \(cmd) \(status)")
+                fflush(stdout)
+            }
+        case "click-here":
+            injector.clickAtCursor(button: .left)
+        case "right-click-here":
+            injector.clickAtCursor(button: .right)
+        case "scroll":
+            guard let dx = num(1), let dy = num(2) else { continue }
+            var at: CGPoint? = nil
+            if let x = num(4), let y = num(5) { at = CGPoint(x: x, y: y) }
+            injector.scroll(dx: dx, dy: dy, phase: parts.count > 3 ? parts[3] : "c", at: at)
+        case "zoom":
+            guard let v = num(1) else { continue }
+            injector.zoom(v)
+        default:
+            break
+        }
+    }
+    injector.releaseAll()
+    return 0
+}
+
 // MARK: - Diem vao
 
 let args = CommandLine.arguments.dropFirst()
@@ -391,6 +800,8 @@ case "--request-accessibility":
     print("accessibility=\(trusted ? "yes" : "no")")
 case "--probe":
     exitCode = runProbe()
+case "--input":
+    exitCode = runInput()
 case "":
     // Chay vong ghi tren luong rieng; luong chinh giu run loop cho ScreenCaptureKit
     Thread.detachNewThread {

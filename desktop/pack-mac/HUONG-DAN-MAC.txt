@@ -8,13 +8,13 @@ PocketDock cho macOS (macOS 13 Ventura trở lên, Mac chip Apple hoặc Intel)
   hoặc bấm chuột phải vào app > Mở > Mở.
 
 2. Chạy tất cả trên máy Mac này (cách đơn giản nhất)
-- Mở PocketDock, bấm "Chạy trên máy Mac này".
+- Mở PocketDock, bấm "Tạo mã QR trên máy Mac này".
 - App tự bật máy chủ đi kèm và đường hầm HTTPS cloudflared (lần đầu tự tải cloudflared, cần Internet).
 - Điện thoại quét QR, trên Mac bấm "Cho phép". Đóng app (Cmd+Q) thì máy chủ và đường hầm cùng tắt.
 
 3. Hoặc dùng server Linux
 - Trên Linux (hoặc chính Mac này) chạy ./chay-server.sh từ thư mục project.
-- Trên Mac nhập IP server in trong terminal rồi bấm "Kết nối".
+- Trên Mac mở "Dùng máy chủ khác", nhập IP server in trong terminal rồi bấm "Kết nối".
 
 4. Cấp quyền macOS (bắt buộc cho màn hình phụ, chuột và âm thanh)
 - Bấm "Cấp quyền macOS" trong app (màn hình bắt đầu hoặc Kiểm tra hệ thống), rồi bật PocketDock trong:
@@ -25,6 +25,8 @@ PocketDock cho macOS (macOS 13 Ventura trở lên, Mac chip Apple hoặc Intel)
 - Sau khi bật quyền phải thoát hẳn app (Cmd+Q) rồi mở lại.
 - Khi chạy bằng Terminal (./gradlew run) thì cấp quyền cho Terminal thay vì PocketDock.
 - Mỗi lần build lại app (chữ ký ad-hoc đổi) có thể phải bật lại quyền: gỡ PocketDock khỏi danh sách rồi thêm lại.
+- Nếu chạm vào Chrome hoặc ứng dụng khác mà không thấy phản hồi, mở tab Cài đặt trong PocketDock
+  rồi bật "Nhấp tương thích" ở mục "Chạm màn hình trên Mac". Thay đổi áp dụng cho lần chạm kế tiếp.
 
 5. Webcam và micro điện thoại trong Zoom, Meet, Teams
 - Micro: cài BlackHole 2ch (https://existential.audio/blackhole). PocketDock tự phát tiếng micro điện thoại

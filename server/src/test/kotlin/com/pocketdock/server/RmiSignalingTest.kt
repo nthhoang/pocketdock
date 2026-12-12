@@ -32,7 +32,13 @@ import java.util.concurrent.CountDownLatch
 
 /** Exercises the actual RMI registry/stub and WebSocket endpoints against one shared coordinator. */
 class RmiSignalingTest {
-    private val coordinator = SessionCoordinator(SessionStore(resumeWindowMillis = 3_000), JsonArray(emptyList()))
+    private val iceServers = iceServersFromEnv(mapOf(
+        "STUN_URLS" to "stun:stun.example.test",
+        "TURN_URLS" to "turn:relay.example.test",
+        "TURN_USERNAME" to "test-user",
+        "TURN_CREDENTIAL" to "test-credential",
+    ))
+    private val coordinator = SessionCoordinator(SessionStore(resumeWindowMillis = 3_000), iceServers)
     private val httpPort = freePort()
     private val ports = RmiPorts(freePort(), freePort())
     private val server = embeddedServer(Netty, port = httpPort, host = "127.0.0.1") {
@@ -208,6 +214,7 @@ class RmiSignalingTest {
         assertFalse(control.approve(ticket.sessionId(), ticket.controlToken()))
         val (desktop, created) = attach(ticket)
         assertFalse(created.containsKey("controlToken"))
+        assertEquals(iceServers, created["iceServers"])
         assertNotEquals(ticket.controlToken(), created.text("token"))
         assertThrows(Exception::class.java) { control.status(ticket.sessionId(), created.text("token")) }
         assertThrows(Exception::class.java) { control.endSession(ticket.sessionId(), "wrong") }
@@ -219,7 +226,7 @@ class RmiSignalingTest {
         desktop.receive("pong")
         assertEquals("PENDING_APPROVAL", control.status(ticket.sessionId(), ticket.controlToken()))
         assertTrue(control.approve(ticket.sessionId(), ticket.controlToken()))
-        phone.receive("joined")
+        assertEquals(iceServers, phone.receive("joined")["iceServers"])
         desktop.receive("resume_info")
         desktop.send("offer", "sdp" to "test-offer")
         assertEquals("test-offer", phone.receive("offer").text("sdp"))
@@ -303,13 +310,66 @@ class RmiSignalingTest {
         val desktop = ws()
         desktop.send("create_session")
         val created = desktop.receive("session_created")
+        val expectedIceServers = Json.parseToJsonElement("""[{"urls":["stun:stun.example.test"]}]""")
+        assertEquals(expectedIceServers, created["iceServers"])
         val phone = join(created)
         desktop.receive("join_request")
         desktop.send("approve")
-        phone.receive("joined")
+        assertEquals(expectedIceServers, phone.receive("joined")["iceServers"])
         desktop.receive("resume_info")
         desktop.send("bye")
         phone.receive("bye")
+    }
+
+    @Test
+    fun onlyTheApprovedPhoneCanAskItsDesktopToRestartWebRtc() {
+        val ticket = control.createSession()
+        val (desktop, created) = attach(ticket)
+        val phone = join(created)
+        desktop.receive("join_request")
+
+        phone.send("restart_request")
+        phone.send("ping")
+        phone.receive("pong")
+        desktop.send("ping")
+        desktop.receive("pong")
+
+        assertTrue(control.approve(ticket.sessionId(), ticket.controlToken()))
+        phone.receive("joined")
+        desktop.receive("resume_info")
+        desktop.send("restart_request")
+        desktop.send("ping")
+        desktop.receive("pong")
+
+        phone.send("restart_request")
+        desktop.receive("restart_request")
+        desktop.send("restart")
+        desktop.send("offer", "sdp" to "new-offer")
+        phone.receive("restart")
+        assertEquals("new-offer", phone.receive("offer").text("sdp"))
+        assertEquals("CONNECTED", control.status(ticket.sessionId(), ticket.controlToken()))
+    }
+
+    @Test
+    fun leavingFromThePhoneEndsTheRoomWithoutWaitingForResume() {
+        val ticket = control.createSession()
+        val (desktop, created) = attach(ticket)
+        val phone = join(created)
+        desktop.receive("join_request")
+        assertTrue(control.approve(ticket.sessionId(), ticket.controlToken()))
+        val resumeToken = phone.receive("joined").text("resumeToken")
+        desktop.receive("resume_info")
+
+        phone.send("leave")
+        desktop.receive("device_left")
+        assertEquals("phone_left", phone.receive("bye").text("reason"))
+        val returning = ws()
+        returning.send("resume", "role" to "phone", "sessionId" to ticket.sessionId(), "resumeToken" to resumeToken)
+        assertEquals("not_found", returning.receive("resume_rejected").text("reason"))
+
+        val replacement = control.createSession()
+        desktop.send("attach_session", "sessionId" to replacement.sessionId(), "controlToken" to replacement.controlToken())
+        assertEquals(replacement.sessionId(), desktop.receive("session_created").text("sessionId"))
     }
 
     @Test

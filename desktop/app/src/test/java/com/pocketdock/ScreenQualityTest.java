@@ -11,7 +11,8 @@ class ScreenQualityTest {
         ScreenQuality q = ScreenQuality.of("720p");
         assertEquals(1280, q.width());
         assertEquals(720, q.height());
-        assertEquals(30, q.fps());
+        assertEquals(60, q.fps());
+        assertEquals(8_000_000, q.maxBitrate());
     }
 
     @Test

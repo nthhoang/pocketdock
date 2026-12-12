@@ -1,33 +1,38 @@
 package com.pocketdock;
 
-import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Node;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.RadioButton;
 import javafx.scene.control.ToggleGroup;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+
+import java.util.function.Consumer;
 
 /** Tab "Cài đặt": lưu các lựa chọn vào bảng settings của cơ sở dữ liệu. */
 public final class SettingsView {
     public static final String KEY_QUALITY = "screen_quality";
+    public static final String KEY_COMPATIBLE_CLICKS = "mac_compatible_clicks";
 
-    private final VBox root = new VBox(10);
+    private final StackPane wrapper = new StackPane();
     private final Label saved = new Label();
 
-    /** db có thể là null nếu không mở được cơ sở dữ liệu: khi đó các lựa chọn bị khóa. */
-    public SettingsView(Database db, String serverUrl, String publicUrl) {
-        Label heading = new Label("Chất lượng màn hình phụ");
-        heading.setStyle("-fx-font-weight: bold; -fx-font-size: 15px;");
+    public SettingsView(Database db, String serverUrl, String publicUrl, boolean compatibleClicks,
+                        Consumer<Boolean> onCompatibleClicksChanged) {
+        Label heading = AppTheme.label("Chất lượng màn hình phụ", "section-title");
 
-        RadioButton r720 = new RadioButton("720p, 30 khung hình/giây (mặc định, nhẹ máy)");
-        RadioButton r1080 = new RadioButton("1080p, 30 khung hình/giây (nặng máy hơn)");
+        RadioButton r720 = new RadioButton("720p, 60 khung hình/giây (mặc định, mượt và nhẹ máy)");
+        RadioButton r1080 = new RadioButton("1080p, 30 khung hình/giây (sắc nét hơn, nặng máy hơn)");
         ToggleGroup group = new ToggleGroup();
         r720.setToggleGroup(group);
         r1080.setToggleGroup(group);
 
-        Label note = new Label("Tự động lưu. Chất lượng mới áp dụng từ lần kết nối thiết bị tiếp theo.");
-        note.setWrapText(true);
-        note.setStyle("-fx-text-fill: #666666;");
+        Label note = AppTheme.label("Tự động lưu. Chất lượng mới áp dụng từ lần kết nối thiết bị tiếp theo.", "muted");
+        saved.getStyleClass().add("pill-badge");
+        saved.visibleProperty().bind(saved.textProperty().isNotEmpty());
+        saved.managedProperty().bind(saved.visibleProperty());
 
         String current = "720p";
         if (db == null) {
@@ -55,20 +60,50 @@ public final class SettingsView {
             }
         });
 
-        Label info = new Label("Máy chủ: " + serverUrl
+        Label info = AppTheme.label("Máy chủ: " + serverUrl
                 + "\nĐịa chỉ cho điện thoại: " + publicUrl
-                + "\nCơ sở dữ liệu: " + (db == null ? "chưa mở được" : db.path()));
-        info.setWrapText(true);
-        info.setStyle("-fx-text-fill: #444444;");
+                + "\nCơ sở dữ liệu: " + (db == null ? "chưa mở được" : db.path()), "muted");
+        info.getStyleClass().add("mono-box");
 
+        VBox radios = new VBox(4, r720, r1080);
+        VBox root = new VBox(16,
+                AppTheme.label("Cài đặt", "page-title"),
+                AppTheme.card(heading, radios, note, saved));
+        if (SystemCheck.isMac()) root.getChildren().add(clickSettings(db, compatibleClicks, onCompatibleClicksChanged));
+        root.getChildren().add(AppTheme.card(AppTheme.label("Thông tin kết nối", "section-title"), info));
         root.getStyleClass().add("page");
-        root.getChildren().addAll(AppTheme.label("Cài đặt", "page-title"),
-                AppTheme.card(heading, r720, r1080, note, saved),
-                AppTheme.card(AppTheme.label("Thông tin kết nối", "section-title"), info));
-        root.setPadding(new Insets(26));
+        root.setMaxWidth(820);
+
+        wrapper.getChildren().add(root);
+        wrapper.setAlignment(Pos.TOP_CENTER);
+    }
+
+    private static Node clickSettings(Database db, boolean enabled, Consumer<Boolean> onChanged) {
+        CheckBox compatible = new CheckBox("Nhấp tương thích");
+        compatible.setId("compatible-clicks");
+        compatible.setSelected(enabled);
+        Label description = AppTheme.label(
+                "Bật nếu chạm vào Chrome hoặc ứng dụng khác mà không phản hồi. PocketDock nhấp tại điểm chạm rồi trả con trỏ về vị trí cũ. Tắt để dùng thao tác Trợ năng.",
+                "muted");
+        Label status = AppTheme.label(db == null ? "Lựa chọn áp dụng đến khi thoát PocketDock." : "", "muted");
+        status.visibleProperty().bind(status.textProperty().isNotEmpty());
+        status.managedProperty().bind(status.visibleProperty());
+        compatible.setOnAction(event -> {
+            boolean selected = compatible.isSelected();
+            onChanged.accept(selected);
+            if (db == null) return;
+            try {
+                db.setSetting(KEY_COMPATIBLE_CLICKS, Boolean.toString(selected));
+                status.setText("Đã lưu và áp dụng cho lần chạm tiếp theo.");
+            } catch (RuntimeException e) {
+                status.setText("Đã áp dụng cho phiên này. Chưa lưu được cài đặt.");
+                EventLog.add("Khong luu duoc cai dat nhap tuong thich: " + e.getMessage());
+            }
+        });
+        return AppTheme.card(AppTheme.label("Chạm màn hình trên Mac", "section-title"), compatible, description, status);
     }
 
     public Node node() {
-        return root;
+        return wrapper;
     }
 }

@@ -104,6 +104,39 @@ class SignalingClientTest {
         }
     }
 
+    @Test void silentServerIsDetectedByKeepaliveAndPongKeepsConnectionAlive() throws Exception {
+        Handler silent = new Handler();
+        Socket silentSocket = new Socket();
+        try (SessionCommands commands = new SessionCommands(new Control())) {
+            SignalingClient client = new SignalingClient(silent, commands, java.time.Duration.ofSeconds(30),
+                    java.time.Duration.ofMillis(20), java.time.Duration.ofMillis(150));
+            try {
+                client.onOpen(silentSocket);
+                assertTrue(silent.terminal.await(2, TimeUnit.SECONDS), "Server im lang phai bi coi la chet");
+                assertEquals(1, silent.errors);
+                assertTrue(silentSocket.aborted);
+                assertTrue(silentSocket.sentTexts.stream().anyMatch(t -> t.contains("\"ping\"")));
+            } finally { client.close(); }
+        }
+
+        Handler alive = new Handler();
+        Socket aliveSocket = new Socket();
+        try (SessionCommands commands = new SessionCommands(new Control())) {
+            SignalingClient client = new SignalingClient(alive, commands, java.time.Duration.ofSeconds(30),
+                    java.time.Duration.ofMillis(20), java.time.Duration.ofMillis(150));
+            try {
+                client.onOpen(aliveSocket);
+                for (int i = 0; i < 20; i++) {
+                    Thread.sleep(25);
+                    client.onText(aliveSocket, "{\"type\":\"pong\"}", true);
+                }
+                assertEquals(0, alive.errors);
+                assertFalse(aliveSocket.aborted);
+                assertNull(alive.lastMessage, "pong chi de giu nhip, khong chuyen len giao dien");
+            } finally { client.close(); }
+        }
+    }
+
     private static JsonObject message(String type) {
         JsonObject m = new JsonObject(); m.addProperty("type", type); return m;
     }
@@ -128,7 +161,9 @@ class SignalingClientTest {
     static class Socket implements WebSocket {
         volatile boolean aborted;
         Throwable sendFailure;
+        final java.util.List<String> sentTexts = new java.util.concurrent.CopyOnWriteArrayList<>();
         @Override public CompletableFuture<WebSocket> sendText(CharSequence data, boolean last) {
+            sentTexts.add(data.toString());
             return sendFailure == null ? CompletableFuture.completedFuture(this) : CompletableFuture.failedFuture(sendFailure);
         }
         @Override public CompletableFuture<WebSocket> sendBinary(ByteBuffer data, boolean last) { return CompletableFuture.completedFuture(this); }

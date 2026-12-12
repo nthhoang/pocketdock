@@ -17,6 +17,11 @@ import dev.onvoid.webrtc.RTCIceServer;
 import dev.onvoid.webrtc.RTCPeerConnection;
 import dev.onvoid.webrtc.RTCPeerConnectionState;
 import dev.onvoid.webrtc.RTCRtpTransceiver;
+import dev.onvoid.webrtc.RTCDegradationPreference;
+import dev.onvoid.webrtc.RTCRtpEncodingParameters;
+import dev.onvoid.webrtc.RTCRtpSendParameters;
+import dev.onvoid.webrtc.RTCStats;
+import dev.onvoid.webrtc.RTCStatsType;
 import dev.onvoid.webrtc.RTCRtpSender;
 import dev.onvoid.webrtc.RTCRtpReceiver;
 import dev.onvoid.webrtc.RTCRtpTransceiverDirection;
@@ -35,7 +40,10 @@ import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 /**
  * Một cuộc nối trực tiếp với một điện thoại.
@@ -56,8 +64,18 @@ public final class PeerSession implements PeerConnectionObserver {
 
         void onChannelState(String text);
 
-        /** Mọi tin nhận qua kênh điều khiển (kể cả nhịp tim). */
+        default void onControlReady() { }
+
+        /** Tin điều khiển cũ và nhịp tim. */
         void onControlMessage(String text);
+
+        default boolean supportsRemoteInput() { return false; }
+
+        default boolean supportsPermissionStatus() { return false; }
+
+        default void onPermissionStatusRequest(Consumer<MacChecks.Permissions> reply) { }
+
+        default void onRemoteInput(RemoteInput.Command command, BooleanSupplier active, Consumer<Boolean> reply) { }
 
         /** Điện thoại bật hoặc tắt webcam, micro. kind là "webcam" hoặc "mic". */
         void onRemoteMedia(String kind, boolean on, String detail);
@@ -77,9 +95,12 @@ public final class PeerSession implements PeerConnectionObserver {
     private boolean mediaRunning;
     private volatile boolean systemAudioEnabled = true;
     private final AtomicInteger cleanupFailures = new AtomicInteger();
+    private final AtomicBoolean checkingPermissions = new AtomicBoolean();
 
+    private volatile java.util.concurrent.ScheduledExecutorService statsLogger;
     private volatile RTCPeerConnection pc;
     private volatile RTCDataChannel control;
+    private volatile boolean controlChannelOpen;
     private CustomVideoSource videoSource;
     private CustomVideoSource rxVideoSource;
     private CustomAudioSource audioSource;
@@ -191,15 +212,15 @@ public final class PeerSession implements PeerConnectionObserver {
         }
         audioTrack = factory.createAudioTrack("system-audio", audioSource);
         audioTrack.setEnabled(systemAudioEnabled);
-        addLane(videoTrack, RTCRtpTransceiverDirection.SEND_ONLY, true);
-        addLane(audioTrack, RTCRtpTransceiverDirection.SEND_ONLY, true);
+        addLane(videoTrack, RTCRtpTransceiverDirection.SEND_ONLY, true, this::tuneScreenSender);
+        addLane(audioTrack, RTCRtpTransceiverDirection.SEND_ONLY, true, null);
 
         // Làn 3 và 4: điện thoại → máy tính (webcam, micro). Nếu bước này lỗi thì bỏ qua.
         try {
             rxVideoTrack = factory.createVideoTrack("webcam-in", rxVideoSource);
             rxAudioTrack = factory.createAudioTrack("mic-in", rxAudioSource);
-            addLane(rxVideoTrack, RTCRtpTransceiverDirection.RECV_ONLY, false);
-            addLane(rxAudioTrack, RTCRtpTransceiverDirection.RECV_ONLY, false);
+            addLane(rxVideoTrack, RTCRtpTransceiverDirection.RECV_ONLY, false, null);
+            addLane(rxAudioTrack, RTCRtpTransceiverDirection.RECV_ONLY, false, null);
         } catch (RuntimeException e) {
             listener.onPeerState("Không dựng được làn nhận (bỏ qua): " + e.getMessage());
         }
@@ -233,14 +254,39 @@ public final class PeerSession implements PeerConnectionObserver {
         return config;
     }
 
-    private void addLane(MediaStreamTrack track, RTCRtpTransceiverDirection direction, boolean withStream) {
+    /**
+     * Hình màn hình đổi nhiều khi cuộn. Mặc định WebRTC giữ độ phân giải và hạ số khung khi bận (cuộn bị khựng),
+     * nên ép giữ số khung (hạ độ phân giải thay vì hạ khung) và cho trần bitrate đủ cao trong mạng LAN.
+     */
+    private void tuneScreenSender(RTCRtpSender sender) {
+        try {
+            ScreenQuality quality = ScreenQuality.of(screenQuality);
+            RTCRtpSendParameters params = sender.getParameters();
+            params.degradationPreference = RTCDegradationPreference.MAINTAIN_FRAMERATE;
+            if (params.encodings == null) params.encodings = new ArrayList<>();
+            if (params.encodings.isEmpty()) params.encodings.add(new RTCRtpEncodingParameters());
+            RTCRtpEncodingParameters encoding = params.encodings.get(0);
+            encoding.maxFramerate = (double) quality.fps();
+            encoding.maxBitrate = quality.maxBitrate();
+            sender.setParameters(params);
+            EventLog.add("Nguon hinh: giu so khung " + quality.fps() + "/giay, tran " + quality.maxBitrate() / 1_000_000 + " Mbit/s");
+        } catch (Throwable t) {
+            EventLog.add("Nguon hinh: khong chinh duoc tham so gui hinh (" + t + ")");
+        }
+    }
+
+    private void addLane(MediaStreamTrack track, RTCRtpTransceiverDirection direction, boolean withStream,
+                         java.util.function.Consumer<RTCRtpSender> tune) {
         RTCRtpTransceiverInit init = new RTCRtpTransceiverInit();
         init.direction = direction;
         RTCRtpTransceiver transceiver = pc.addTransceiver(track, init);
         try {
-            if (withStream) {
+            if (withStream || tune != null) {
                 RTCRtpSender sender = transceiver.getSender();
-                try { sender.setStreams(List.of(STREAM_ID)); }
+                try {
+                    if (withStream) sender.setStreams(List.of(STREAM_ID));
+                    if (tune != null) tune.accept(sender);
+                }
                 finally { sender.dispose(); }
             }
         } finally {
@@ -418,7 +464,36 @@ public final class PeerSession implements PeerConnectionObserver {
 
     // ---------- nguồn hình, tiếng thử ----------
 
+    /** Ghi thống kê gửi hình mỗi 5 giây: số khung thật, lý do bị hạ chất lượng, kích thước hình đang mã hóa. */
+    private void startStatsLogger() {
+        if (statsLogger != null) return;
+        statsLogger = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "webrtc-stats");
+            t.setDaemon(true);
+            return t;
+        });
+        statsLogger.scheduleWithFixedDelay(() -> {
+            RTCPeerConnection p = pc;
+            if (p == null || closed || !mediaRunning) return;
+            try {
+                p.getStats(report -> {
+                    for (RTCStats stats : report.getStats().values()) {
+                        if (stats.getType() != RTCStatsType.OUTBOUND_RTP) continue;
+                        java.util.Map<String, Object> a = stats.getAttributes();
+                        if (!"video".equals(String.valueOf(a.get("kind")))) continue;
+                        EventLog.add("Gui hinh: " + a.get("frameWidth") + "x" + a.get("frameHeight")
+                                + " @ " + a.get("framesPerSecond") + " khung/giay, han che=" + a.get("qualityLimitationReason")
+                                + ", da ma hoa " + a.get("framesEncoded") + " khung");
+                    }
+                });
+            } catch (Throwable ignored) {
+                // thống kê chỉ để chẩn đoán
+            }
+        }, 5, 5, java.util.concurrent.TimeUnit.SECONDS);
+    }
+
     private void startMedia() {
+        startStatsLogger();
         synchronized (mediaLock) {
             if (closed) return;
             mediaRunning = true;
@@ -449,20 +524,31 @@ public final class PeerSession implements PeerConnectionObserver {
             RTCDataChannel channel = control;
             if (channel == null) return;
             RTCDataChannelState state = channel.getState();
+            controlChannelOpen = state == RTCDataChannelState.OPEN;
             listener.onChannelState("Kênh điều khiển: "
                     + (state == RTCDataChannelState.OPEN ? "đã mở" : state.name().toLowerCase()));
             if (state == RTCDataChannelState.OPEN) {
+                listener.onControlReady();
                 JsonObject hello = new JsonObject();
                 hello.addProperty("t", "hello");
                 hello.addProperty("from", "desktop");
                 sendControl(hello);
                 publishSystemAudioState();
+                if (listener.supportsRemoteInput()) {
+                    JsonObject capabilities = new JsonObject();
+                    capabilities.addProperty("t", "input-capabilities");
+                    capabilities.addProperty("version", RemoteInput.VERSION);
+                    capabilities.addProperty("presentation", true);
+                    capabilities.addProperty("permissionStatus", listener.supportsPermissionStatus());
+                    sendControl(capabilities);
+                }
             }
         }
 
         @Override
         public void onMessage(RTCDataChannelBuffer buffer) {
             ByteBuffer copy = buffer.data.duplicate();
+            if (copy.remaining() > RemoteInput.MAX_MESSAGE_BYTES) return;
             byte[] bytes = new byte[copy.remaining()];
             copy.get(bytes);
             handleControl(new String(bytes, StandardCharsets.UTF_8));
@@ -470,10 +556,18 @@ public final class PeerSession implements PeerConnectionObserver {
     };
 
     private void handleControl(String text) {
-        listener.onControlMessage(text.length() > 120 ? text.substring(0, 120) : text);
         try {
             JsonObject obj = JsonParser.parseString(text).getAsJsonObject();
             String type = obj.has("t") ? obj.get("t").getAsString() : "";
+            if ("input".equals(type)) {
+                handleRemoteInput(obj);
+                return;
+            }
+            if ("input-status-request".equals(type)) {
+                publishPermissionStatus();
+                return;
+            }
+            listener.onControlMessage(text.length() > 120 ? text.substring(0, 120) : text);
             switch (type) {
                 case "hello" -> publishSystemAudioState();
                 case "ping" -> {
@@ -501,6 +595,46 @@ public final class PeerSession implements PeerConnectionObserver {
         }
     }
 
+    private boolean controlOpen() {
+        return !closed && controlChannelOpen;
+    }
+
+    private void publishPermissionStatus() {
+        if (!controlOpen() || !listener.supportsPermissionStatus()
+                || !checkingPermissions.compareAndSet(false, true)) return;
+        listener.onPermissionStatusRequest(permissions -> {
+            try {
+                if (!controlOpen()) return;
+                JsonObject status = new JsonObject();
+                status.addProperty("t", "input-status");
+                status.addProperty("screen", permissionStatus(permissions.screen()));
+                status.addProperty("accessibility", permissionStatus(permissions.accessibility()));
+                sendControl(status);
+            } finally {
+                checkingPermissions.set(false);
+            }
+        });
+    }
+
+    private static String permissionStatus(Boolean granted) {
+        return granted == null ? "unknown" : granted ? "granted" : "denied";
+    }
+
+    private void handleRemoteInput(JsonObject message) {
+        if (!controlOpen() || !listener.supportsRemoteInput()) return;
+        RemoteInput.Command command = RemoteInput.parse(message);
+        if (command == null) return;
+        listener.onRemoteInput(command, this::controlOpen, ok -> {
+            if (command instanceof RemoteInput.Text text && controlOpen()) {
+                JsonObject result = new JsonObject();
+                result.addProperty("t", "input-result");
+                result.addProperty("id", text.id());
+                result.addProperty("ok", ok);
+                sendControl(result);
+            }
+        });
+    }
+
     public void sendControl(JsonObject message) {
         RTCDataChannel channel = control;
         if (channel == null || channel.getState() != RTCDataChannelState.OPEN) return;
@@ -522,6 +656,7 @@ public final class PeerSession implements PeerConnectionObserver {
             pendingRemoteIce.clear();
         }
         stopMedia();
+        quietly(() -> { var l = statsLogger; if (l != null) l.shutdownNow(); });
         quietly(() -> {
             VideoTrack video = remoteVideo;
             VideoTrackSink sink = remoteVideoSink;

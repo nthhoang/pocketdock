@@ -28,6 +28,21 @@ class AutoStackTest {
     }
 
     @Test
+    void thongBaoKhiMayChuHoacDuongHamThoatBatNgo() {
+        String text = AutoStack.describeFailure("Duong ham HTTPS (cloudflared)", 1);
+        assertTrue(text.contains("cloudflared"));
+        assertTrue(text.contains("ma 1"));
+    }
+
+    @Test
+    void diaChiMangNoiBoLaIPv4RiengVaThongBaoNoiRoHanChe() {
+        String ip = AutoStack.lanAddress();
+        if (ip != null) assertTrue(ip.matches("(10|192\\.168|172\\.(1[6-9]|2\\d|3[01]))\\..*"), ip);
+        String text = AutoStack.lanNoticeText();
+        assertTrue(text.contains("HTTPS") && text.contains("webcam"));
+    }
+
+    @Test
     void docCong() {
         assertEquals(8081, AutoStack.parsePort(null, 8081));
         assertEquals(8081, AutoStack.parsePort("abc", 8081));

@@ -8,14 +8,19 @@
 
 Nhiều khi ta có sẵn một chiếc điện thoại hoặc máy tính bảng nhưng không dùng đến. PocketDock cho phép dùng chúng như các thiết bị đi kèm của máy tính Windows hoặc MacBook (macOS):
 
-- **Màn hình phụ:** hiện lại hình màn hình máy tính trên điện thoại, chạm vào màn hình điện thoại để điều khiển con trỏ chuột.
+- **Màn hình phụ cảm ứng:** xem máy tính trên điện thoại. Trên Mac, chạm để kích hoạt nút hoặc liên kết, chạm đúp để mở menu nếu ứng dụng hỗ trợ. Hai thao tác này giữ nguyên vị trí con trỏ. Vuốt hai ngón để cuộn có quán tính. Xem [giao thức cử chỉ](docs/giao-thuc.md#cử-chỉ-cảm-ứng).
+- **Bàn di chuột:** rê hoặc chạm bằng một ngón để điều khiển con trỏ, vuốt hai ngón để cuộn tại vị trí con trỏ. Có nút nhấp trái và nhấp phải.
+- **Bàn phím từ xa:** chọn ô nhập trên máy tính, mở **Bàn phím** trên điện thoại, soạn tiếng Việt rồi bấm **Gửi văn bản**. PocketDock dùng bộ nhớ tạm của máy tính để dán đoạn đã soạn. Có các phím Enter, Esc, Tab, Xóa lùi, Sao chép và Dán. Bàn di chuột và bàn phím xuất hiện khi bản desktop hỗ trợ chúng và phiên ghép nối đã mở.
+- **Trình chiếu:** mở bài chiếu trên máy tính rồi chọn **Trình chiếu** ở thanh dưới của điện thoại. PocketDock gửi phím sang cửa sổ đang được chọn để lùi, tiến hoặc thoát bài chiếu. Đồng hồ chạy trên điện thoại.
 - **Loa:** phát âm thanh của máy tính ra điện thoại.
 - **Webcam:** dùng camera của điện thoại làm webcam cho máy tính.
 - **Micro:** dùng micro của điện thoại làm micro cho máy tính.
 
 Máy tính mở ứng dụng và hiện một mã QR. Điện thoại quét mã bằng trình duyệt (Safari hoặc Chrome), người dùng trên máy tính chọn "Cho phép", sau đó hình và tiếng được truyền trực tiếp giữa hai thiết bị bằng WebRTC (mô hình P2P). Máy chủ chỉ giúp hai bên tìm thấy nhau lúc bắt đầu.
 
-Trên điện thoại, bấm **Phóng to màn hình** để xem hình laptop ở chế độ ngang, tận dụng tối đa màn hình mà không cắt hình. Bấm nút **×** nhỏ ở góc trên trái để quay lại. Trình duyệt hỗ trợ sẽ mở toàn màn hình và khóa hướng ngang; nếu không hỗ trợ hoặc từ chối, trang phủ vùng hiển thị và tự xoay khung xem khi điện thoại đang dựng dọc. Chế độ dự phòng vẫn giữ điều khiển bằng chạm, nhưng thanh địa chỉ có thể còn hiển thị. Khi thu nhỏ hoặc kết thúc phiên, trang nhả khóa hướng màn hình. Tọa độ chạm được tính trên vùng hình thực tế và bỏ qua viền đen; khi xoay khung hoặc mất thao tác chạm, ứng dụng thả chuột để tránh kẹt kéo.
+Trên Mac, hộp thoại ghép nối mặc định chọn **Thu nhỏ PocketDock khi điều khiển sẵn sàng** để cửa sổ PocketDock không che ứng dụng bạn muốn chạm hoặc cuộn. Sau khi ghép nối, đưa Chrome hoặc ứng dụng cần điều khiển ra trước. Mở lại PocketDock từ Dock để xem trạng thái phiên.
+
+Trên điện thoại, bấm **Toàn màn hình** để xem hình laptop ở chế độ ngang, tận dụng tối đa màn hình mà không cắt hình. Bấm nút **×** ở góc trên trái để quay lại. Trình duyệt hỗ trợ sẽ mở toàn màn hình và khóa hướng ngang; nếu không hỗ trợ hoặc từ chối, trang phủ vùng hiển thị và tự xoay khung xem khi điện thoại đang dựng dọc. Chế độ dự phòng vẫn giữ điều khiển bằng chạm, nhưng thanh địa chỉ có thể còn hiển thị. Khi thu nhỏ hoặc kết thúc phiên, trang nhả khóa hướng màn hình. Tọa độ chạm được tính trên vùng hình thực tế và bỏ qua viền đen; khi xoay khung hoặc mất thao tác chạm, ứng dụng thả chuột để tránh kẹt kéo.
 
 Âm thanh có hai điều khiển độc lập:
 
@@ -23,6 +28,8 @@ Trên điện thoại, bấm **Phóng to màn hình** để xem hình laptop ở
 - **Trên điện thoại:** bấm **Bật tiếng / Tắt tiếng** để bật hoặc tắt loa của trang điều khiển. Điện thoại bắt đầu ở trạng thái tắt tiếng theo quy định tự phát của trình duyệt. Nếu máy tính ngừng truyền, trang sẽ hiển thị thông báo tương ứng.
 
 Hai nút này không tắt micro điện thoại, webcam hay màn hình. Phần **Chi tiết kết nối** chứa trạng thái đường truyền, kiểm tra độ trễ và nhật ký khi cần chẩn đoán.
+
+Chọn **Ngắt kết nối** trên máy tính hoặc điện thoại để dừng chia sẻ. Nếu điện thoại còn kết nối máy chủ, thao tác này kết thúc phiên ngay và ứng dụng máy tính hiện mã QR mới.
 
 Khung xem webcam trên máy tính áp dụng thông tin xoay của từng khung hình WebRTC, giữ đúng hướng khi điện thoại dựng dọc hoặc xoay ngang. Tùy chọn **Lật ngang** lật hình sau khi đã chỉnh hướng.
 
@@ -82,7 +89,7 @@ Nhánh `macos` bổ sung macOS mà vẫn giữ nguyên toàn bộ phần Windows
 | Âm thanh máy tính → điện thoại | `PocketDock.AudioHelper.exe` (C#, WASAPI) | `pocketdock-audio-helper` (Swift, ScreenCaptureKit), tự bỏ tiếng của chính PocketDock để không vọng lại |
 | Micro điện thoại → ứng dụng họp | VB-Cable (`CABLE Input`) | BlackHole (`BlackHole 2ch`) |
 | Webcam điện thoại → ứng dụng họp | OBS Virtual Camera | OBS Virtual Camera |
-| Chạy tất cả trên một máy | `Chay-Cung-May.bat` / `--auto` | Nút **Chạy trên máy Mac này** / `./chay-mac.sh` |
+| Chạy tất cả trên một máy | `Chay-Cung-May.bat` / `--auto` | Nút **Tạo mã QR trên máy Mac này** / `./chay-mac.sh` |
 | Bản đóng gói | `PocketDock.exe` | `PocketDock.app`, `PocketDock-macos.dmg` |
 
 **Đóng gói trên Mac** (cần JDK 21 và Xcode Command Line Tools):
@@ -94,7 +101,13 @@ open desktop/dist/PocketDock.app
 
 Kết quả là `desktop/dist/PocketDock.app` và `desktop/dist/PocketDock-macos.dmg`, đã có Java, JavaFX, WebRTC, máy chủ, trang web và chương trình phụ âm thanh. GitHub Actions (`build-macos.yml`) dựng DMG cho Mac chip Apple và Mac Intel.
 
-**Chạy từ mã nguồn trên Mac**: `./chay-mac.sh` (tự bật máy chủ + cloudflared + ứng dụng) hoặc `./chay-mac.sh --launcher` (nhập IP server Linux). `./chay-server.sh` cũng chạy được trên Mac nếu đã có cloudflared.
+**Sửa giao diện và cử chỉ điện thoại trên Mac.** Mở [chay-mac-web.command](chay-mac-web.command) từ Finder để bản PocketDock trong Applications dùng trực tiếp thư mục `web/` của project. Sau khi sửa HTML, CSS hoặc JavaScript, ngắt kết nối rồi quét mã QR mới. Mỗi lần khởi động PocketDock hãy dùng file này để tiếp tục nạp mã nguồn web. Có thể dùng `./chay-mac-web.command --lan` để thử màn hình và cảm ứng trong cùng Wi-Fi.
+
+**Sửa Swift trên Mac.** Chạy `./chay-mac-web.command --helper-source` để build và nạp chương trình phụ Swift từ project qua PocketDock đã cài. Có thể thêm `--lan` khi thử qua Wi-Fi.
+
+**Nhấp tương thích trên Mac.** Nếu ứng dụng đích không phản hồi khi chạm, bật **Cài đặt → Chạm màn hình trên Mac → Nhấp tương thích** trong PocketDock. Thay đổi áp dụng cho lần chạm kế tiếp và được lưu trên máy tính. Chế độ này nhấp chuột tại điểm chạm, sau đó trả con trỏ về vị trí trước đó. Tắt tùy chọn để dùng thao tác Trợ năng. Với bản cũ chạy qua `chay-mac-web.command`, có thể dùng tùy chọn `--mouse-clicks`.
+
+**Sửa Java hoặc Kotlin trên Mac.** Chạy `./chay-mac.sh` để build và chạy từ mã nguồn. Sau khi sửa, thoát phiên chạy mã nguồn rồi chạy lại lệnh. Lần đầu có thể cần cấp quyền cho Terminal. Dùng `./chay-mac.sh --launcher` để mở màn hình nhập địa chỉ máy chủ khác. `./chay-server.sh` cũng chạy được trên Mac nếu đã có cloudflared.
 
 **Lần đầu trên Mac**: bấm **Cấp quyền macOS**, bật PocketDock trong *Cài đặt hệ thống → Quyền riêng tư & Bảo mật → Ghi màn hình & âm thanh hệ thống* và *Trợ năng*, rồi thoát hẳn (Cmd+Q) và mở lại. Khi chạy bằng Terminal thì cấp quyền cho Terminal. App ký ad-hoc, chưa notarize; nếu macOS chặn, chạy `xattr -dr com.apple.quarantine /Applications/PocketDock.app`. Khi mở từ Finder, nhật ký nằm ở `~/Library/Logs/PocketDock`. Chi tiết xem [desktop/pack-mac/HUONG-DAN-MAC.txt](desktop/pack-mac/HUONG-DAN-MAC.txt).
 
@@ -224,6 +237,8 @@ Mặc định `PocketDock.exe` và `Chay-PocketDock.bat` mở màn hình nhập 
 | `PORT` | Cổng của máy chủ | 8081 |
 | `TOKEN_TTL_SECONDS` | Thời gian mã QR còn hiệu lực (giây) | 120 |
 | `STUN_URLS` | Danh sách máy chủ STUN | STUN của Google |
+| `TURN_URLS` | Danh sách URL máy chủ TURN có sẵn, phân cách bằng dấu phẩy, dùng cho phiên quản lý qua RMI | để trống |
+| `TURN_USERNAME`, `TURN_CREDENTIAL` | Thông tin xác thực cho máy chủ TURN | để trống |
 | `WEB_DIR` | Thư mục trang web mà máy chủ phát | `../web` |
 | `POCKETDOCK_RMI_REGISTRY_PORT` | Cổng registry RMI, đặt giống nhau trên server và desktop | 1099 |
 | `POCKETDOCK_RMI_SERVICE_PORT` | Cổng dịch vụ RMI của server, khác cổng registry | 1100 |

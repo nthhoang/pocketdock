@@ -45,6 +45,27 @@ public final class AutoStack {
     private static volatile Process tunnelProcess;
     private static volatile boolean hookAdded;
     private static volatile boolean tunnelRegistered;
+    private static volatile java.util.function.Consumer<String> failureListener;
+    private static volatile boolean stopping;
+
+    /** Nhận thông báo khi máy chủ hoặc đường hầm tự thoát bất ngờ (không phải do ứng dụng tắt). */
+    public static void onFailure(java.util.function.Consumer<String> listener) {
+        failureListener = listener;
+    }
+
+    static String describeFailure(String what, int exitCode) {
+        return what + " da dung bat ngo (ma " + exitCode + "). Ma QR hien tai khong con dung duoc; hay mo lai ung dung.";
+    }
+
+    private static void watch(Process p, String what) {
+        p.onExit().thenAccept(done -> {
+            if (stopping || (tunnelAbandoned && what.startsWith("Duong ham"))) return;
+            String text = describeFailure(what, done.exitValue());
+            log("Tu dong: " + text);
+            java.util.function.Consumer<String> l = failureListener;
+            if (l != null) l.accept(text);
+        });
+    }
 
     private AutoStack() {}
 
@@ -76,6 +97,7 @@ public final class AutoStack {
     }
 
     public static void stop() {
+        stopping = true;
         serverUrl = null;
         publicUrl = null;
         Process t = tunnelProcess;
@@ -93,6 +115,7 @@ public final class AutoStack {
             hookAdded = true;
             Runtime.getRuntime().addShutdownHook(new Thread(AutoStack::stop, "autostack-stop"));
         }
+        stopping = false;
         int port = parsePort(env.get("PORT"), 8081);
         String local = "http://localhost:" + port;
         log("Tu dong: bat may chu va duong ham HTTPS cho dien thoai");
@@ -107,29 +130,103 @@ public final class AutoStack {
             log("Tu dong: may chu da san sang tai " + local);
         }
 
-        Path cloudflared = findCloudflared(env);
-        String url = startTunnel(cloudflared, port);
-        log("Tu dong: dia chi cho dien thoai: " + url);
-        if (!"1".equals(env.get("POCKETDOCK_AUTO_NO_PUBLIC_CHECK"))) {
-            if (SystemCheck.isMac()) {
-                // macOS nhớ cả kết quả "không có tên miền" (DNS âm) nếu hỏi quá sớm, khi bản ghi trycloudflare chưa kịp có.
-                // Chờ vài giây trước lần hỏi đầu để không làm hỏng bộ đệm DNS của máy.
-                sleepQuietly(8000);
-            }
-            if (!waitHealth(url, 60_000, tunnelProcess)) {
-                Process t = tunnelProcess;
-                if (SystemCheck.isMac() && t != null && t.isAlive() && tunnelRegistered) {
-                    // Điện thoại dùng DNS riêng nên vẫn mở được; chỉ máy Mac này chưa phân giải được tên miền mới.
-                    log("Tu dong: may Mac chua phan giai duoc " + url + " (bo dem DNS cua macOS), nhung cloudflared"
-                            + " da dang ky duong ham nen van tiep tuc; dien thoai se mo duoc");
-                } else {
-                    throw new IOException("Dia chi " + url + " chua mo duoc sau 60 giay, hay kiem tra Internet");
-                }
+        lanNotice = null;
+        tunnelAbandoned = false;
+        String url;
+        if ("off".equalsIgnoreCase(env.get("POCKETDOCK_TUNNEL"))) {
+            url = lanUrl(port, null, "da tat duong ham (POCKETDOCK_TUNNEL=off)");
+        } else {
+            try {
+                url = openTunnel(env, port);
+            } catch (IOException tunnelError) {
+                // Cloudflare giới hạn số lần tạo đường hầm miễn phí (HTTP 429), hoặc mất Internet: vẫn dùng được trong mạng nội bộ.
+                url = lanUrl(port, tunnelError, tunnelError.getMessage());
             }
         }
         serverUrl = local;
         publicUrl = url;
         log("Tu dong: xong, ung dung se dung " + url);
+    }
+
+
+    /** Mở đường hầm HTTPS và chờ đến khi dùng được. Lỗi thì ném IOException (đường hầm đã được dọn). */
+    private static String openTunnel(Map<String, String> env, int port) throws IOException {
+        try {
+            Path cloudflared = findCloudflared(env);
+            String url = startTunnel(cloudflared, port);
+            log("Tu dong: dia chi cho dien thoai: " + url);
+            if (!"1".equals(env.get("POCKETDOCK_AUTO_NO_PUBLIC_CHECK"))) {
+                if (SystemCheck.isMac()) {
+                    // macOS nhớ cả kết quả "không có tên miền" (DNS âm) nếu hỏi quá sớm, khi bản ghi trycloudflare chưa kịp có.
+                    // Chờ vài giây trước lần hỏi đầu để không làm hỏng bộ đệm DNS của máy.
+                    sleepQuietly(8000);
+                }
+                if (!waitHealth(url, 60_000, tunnelProcess)) {
+                    Process t = tunnelProcess;
+                    if (SystemCheck.isMac() && t != null && t.isAlive() && tunnelRegistered) {
+                        // Điện thoại dùng DNS riêng nên vẫn mở được; chỉ máy Mac này chưa phân giải được tên miền mới.
+                        log("Tu dong: may Mac chua phan giai duoc " + url + " (bo dem DNS cua macOS), nhung cloudflared"
+                                + " da dang ky duong ham nen van tiep tuc; dien thoai se mo duoc");
+                    } else {
+                        throw new IOException("Dia chi " + url + " chua mo duoc sau 60 giay, hay kiem tra Internet");
+                    }
+                }
+            }
+            return url;
+        } catch (IOException e) {
+            tunnelAbandoned = true; // không báo "đường hầm dừng bất ngờ" cho đường hầm ta chủ động bỏ
+            Process t = tunnelProcess;
+            tunnelProcess = null;
+            kill(t);
+            throw e;
+        }
+    }
+
+    // ---------- dự phòng: chỉ dùng mạng nội bộ ----------
+
+    private static volatile String lanNotice;
+    private static volatile boolean tunnelAbandoned;
+
+    /** Không có đường hầm HTTPS: điện thoại mở thẳng địa chỉ HTTP của Mac trong cùng mạng Wi-Fi. */
+    public static String lanNotice() {
+        return lanNotice;
+    }
+
+    static String lanNoticeText() {
+        return "Đang dùng mạng nội bộ (không có HTTPS): màn hình, âm thanh và cảm ứng dùng được; "
+                + "webcam và micro điện thoại tạm không dùng được vì trình duyệt yêu cầu HTTPS.";
+    }
+
+    private static String lanUrl(int port, IOException cause, String reason) throws IOException {
+        String ip = lanAddress();
+        if (ip == null) {
+            if (cause != null) throw cause;
+            throw new IOException("Khong tim thay dia chi mang noi bo (Wi-Fi) cua may nay");
+        }
+        String url = "http://" + ip + ":" + port;
+        lanNotice = lanNoticeText();
+        log("Tu dong: khong co duong ham HTTPS (" + reason + "); dung mang noi bo " + url
+                + " (webcam, micro dien thoai khong dung duoc)");
+        return url;
+    }
+
+    /** Địa chỉ IPv4 mạng riêng đầu tiên của card mạng đang hoạt động, ưu tiên en0 (Wi-Fi trên Mac). */
+    static String lanAddress() {
+        String best = null;
+        try {
+            for (java.net.NetworkInterface nic : java.util.Collections.list(java.net.NetworkInterface.getNetworkInterfaces())) {
+                if (!nic.isUp() || nic.isLoopback() || nic.isVirtual() || SystemCheck.isVirtualName(nic.getName())) continue;
+                for (java.net.InetAddress addr : java.util.Collections.list(nic.getInetAddresses())) {
+                    if (addr instanceof java.net.Inet4Address && addr.isSiteLocalAddress()) {
+                        if (nic.getName().equals("en0")) return addr.getHostAddress();
+                        if (best == null) best = addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (java.net.SocketException ignored) {
+            // không đọc được danh sách card mạng
+        }
+        return best;
     }
 
     private static void startServer(Map<String, String> env, int port) throws IOException {
@@ -154,6 +251,7 @@ public final class AutoStack {
         pb.redirectOutput(ProcessBuilder.Redirect.appendTo(logPath("may-chu.log").toFile()));
         if (SystemCheck.isMac()) pb.directory(logPath("may-chu.log").toAbsolutePath().getParent().toFile());
         serverProcess = pb.start();
+        watch(serverProcess, "May chu");
         log("Tu dong: da chay may chu tu " + home);
     }
 
@@ -163,6 +261,7 @@ public final class AutoStack {
         Process p = pb.start();
         tunnelProcess = p;
         tunnelRegistered = false;
+        watch(p, "Duong ham HTTPS (cloudflared)");
         CompletableFuture<String> found = new CompletableFuture<>();
         Path logFile = logPath("duong-ham.log");
         Thread reader = new Thread(() -> {

@@ -32,7 +32,15 @@ public final class LoopbackAudio {
     private static final int FRAMES = 480; // 10 ms ở 48 kHz
     private static final int MAX_RESTARTS = 3;
 
+    private static final java.util.concurrent.atomic.AtomicInteger RUNNING = new java.util.concurrent.atomic.AtomicInteger();
+
+    /** Có chương trình phụ đang truyền âm thanh không (để kiểm tra hệ thống không mở thêm luồng thu thứ hai). */
+    public static boolean isStreaming() {
+        return RUNNING.get() > 0;
+    }
+
     private final CustomAudioSource source;
+    private boolean counted;
     private final Path helper;
     private Process process;
     private Thread reader;
@@ -123,6 +131,7 @@ public final class LoopbackAudio {
         if (process != null && process.isAlive()) return;
         stopping = false;
         restarts = 0;
+        if (!counted) { counted = true; RUNNING.incrementAndGet(); }
         launch();
     }
 
@@ -205,6 +214,7 @@ public final class LoopbackAudio {
         Thread r;
         synchronized (this) {
             stopping = true;
+            if (counted) { counted = false; RUNNING.decrementAndGet(); }
             p = process;
             r = reader;
             process = null;

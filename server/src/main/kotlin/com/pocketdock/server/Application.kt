@@ -18,6 +18,8 @@ import kotlinx.serialization.json.put
 import java.io.File
 import io.ktor.http.ContentType
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlin.time.Duration.Companion.seconds
 
 fun main(args: Array<String>) {
@@ -45,17 +47,61 @@ private fun defaultStore(): SessionStore {
     return SessionStore(ttlMillis = ttlSeconds * 1000)
 }
 
-private fun iceServersFromEnv(): JsonArray {
-    val urls = (System.getenv("STUN_URLS") ?: "stun:stun.l.google.com:19302")
-        .split(',')
-        .map { it.trim() }
-        .filter { it.isNotEmpty() }
+internal fun iceServersFromEnv(env: Map<String, String> = System.getenv()): JsonArray {
+    fun urls(name: String, fallback: String = "") = (env[name] ?: fallback)
+        .split(',').map { it.trim() }.filter { it.isNotEmpty() }
+
+    val stunUrls = urls("STUN_URLS", "stun:stun.l.google.com:19302")
+    val turnUrls = urls("TURN_URLS")
+    val turnUser = env["TURN_USERNAME"]?.trim().orEmpty()
+    val turnCred = env["TURN_CREDENTIAL"]?.trim().orEmpty()
     return buildJsonArray {
-        add(
-            buildJsonObject {
-                put("urls", buildJsonArray { urls.forEach { add(it) } })
-            }
-        )
+        if (stunUrls.isNotEmpty()) {
+            add(
+                buildJsonObject {
+                    put("urls", buildJsonArray { stunUrls.forEach { add(it) } })
+                }
+            )
+        }
+        if (turnUrls.isNotEmpty()) {
+            add(
+                buildJsonObject {
+                    put("urls", buildJsonArray { turnUrls.forEach { add(it) } })
+                    if (turnUser.isNotEmpty()) put("username", turnUser)
+                    if (turnCred.isNotEmpty()) put("credential", turnCred)
+                }
+            )
+        }
+    }
+}
+
+// Anyone with access to the public WebSocket can create and approve a legacy room.
+internal fun stunOnly(iceServers: JsonArray): JsonArray = buildJsonArray {
+    for (server in iceServers.filterIsInstance<JsonObject>()) {
+        val urls = when (val value = server["urls"]) {
+            is JsonArray -> value.filterIsInstance<JsonPrimitive>()
+            is JsonPrimitive -> listOf(value)
+            else -> emptyList()
+        }
+        val stun = urls.filter {
+            val scheme = it.contentOrNull?.substringBefore(':')?.lowercase()
+            scheme == "stun" || scheme == "stuns"
+        }
+        if (stun.isNotEmpty()) add(buildJsonObject { put("urls", JsonArray(stun)) })
+    }
+}
+
+internal fun redactIceServers(iceServers: JsonArray): JsonArray = buildJsonArray {
+    for (entry in iceServers) {
+        if (entry is JsonObject && entry.containsKey("credential")) {
+            add(buildJsonObject {
+                for ((k, v) in entry) {
+                    if (k == "credential") put(k, "***") else put(k, v)
+                }
+            })
+        } else {
+            add(entry)
+        }
     }
 }
 
@@ -68,7 +114,7 @@ fun Application.module(
     val webDir = File(System.getenv("WEB_DIR") ?: "../web").absoluteFile
     log.info("Thư mục web: $webDir")
     log.info("Token hết hạn sau ${store.ttlMillis / 1000} giây")
-    log.info("Máy chủ STUN/TURN gửi cho hai bên: $iceServers")
+    log.info("Máy chủ STUN/TURN gửi cho hai bên: ${redactIceServers(iceServers)}")
 
     install(CallLogging)
     install(DefaultHeaders) {

@@ -28,6 +28,13 @@ public final class SignalingClient implements WebSocket.Listener {
     private final AtomicBoolean ended = new AtomicBoolean();
     private final Duration responseTimeout;
     private volatile WebSocket socket;
+    // Giữ nhịp với máy chủ: ping định kỳ, quá hạn không nghe gì thì coi như kết nối chết nửa vời
+    private static final Duration KEEPALIVE_PERIOD = Duration.ofSeconds(8);
+    private static final Duration KEEPALIVE_DEADLINE = Duration.ofSeconds(25);
+    private final Duration keepalivePeriod;
+    private final Duration keepaliveDeadline;
+    private volatile long lastReceivedNs = System.nanoTime();
+    private java.util.concurrent.ScheduledExecutorService keepalive;
     private CompletableFuture<?> handshakeTimeout;
     private CompletableFuture<Object> sendChain = CompletableFuture.completedFuture(null);
 
@@ -36,9 +43,39 @@ public final class SignalingClient implements WebSocket.Listener {
     }
 
     SignalingClient(Handler handler, SessionCommands commands, Duration responseTimeout) {
+        this(handler, commands, responseTimeout, KEEPALIVE_PERIOD, KEEPALIVE_DEADLINE);
+    }
+
+    SignalingClient(Handler handler, SessionCommands commands, Duration responseTimeout,
+                    Duration keepalivePeriod, Duration keepaliveDeadline) {
         this.handler = handler;
         this.commands = commands;
         this.responseTimeout = responseTimeout;
+        this.keepalivePeriod = keepalivePeriod;
+        this.keepaliveDeadline = keepaliveDeadline;
+    }
+
+    private synchronized void startKeepalive() {
+        if (keepalive != null || ended.get()) return;
+        keepalive = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread t = new Thread(r, "signaling-keepalive");
+            t.setDaemon(true);
+            return t;
+        });
+        keepalive.scheduleWithFixedDelay(() -> {
+            if (ended.get()) return;
+            long silentNs = System.nanoTime() - lastReceivedNs;
+            if (silentNs > keepaliveDeadline.toNanos()) {
+                fail(new TimeoutException("May chu khong tra loi trong " + keepaliveDeadline.toSeconds() + " giay"));
+                return;
+            }
+            sendText("{\"type\":\"ping\"}");
+        }, keepalivePeriod.toMillis(), keepalivePeriod.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    private synchronized void stopKeepalive() {
+        if (keepalive != null) keepalive.shutdownNow();
+        keepalive = null;
     }
 
     public void connect(URI uri) {
@@ -109,6 +146,7 @@ public final class SignalingClient implements WebSocket.Listener {
     }
 
     private void release() {
+        stopKeepalive();
         finishHandshake();
         WebSocket ws = socket;
         if (ws != null) ws.abort();
@@ -126,6 +164,8 @@ public final class SignalingClient implements WebSocket.Listener {
             webSocket.abort();
             return;
         }
+        lastReceivedNs = System.nanoTime();
+        startKeepalive();
         beginHandshake();
         webSocket.request(1);
         handler.onOpen();
@@ -133,6 +173,7 @@ public final class SignalingClient implements WebSocket.Listener {
 
     @Override public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
         if (ended.get()) return null;
+        lastReceivedNs = System.nanoTime();
         if (data.length() > 65536 - partial.length()) {
             fail(new IllegalArgumentException("Tin nhan may chu vuot qua 64 KB"));
             return null;
@@ -144,6 +185,10 @@ public final class SignalingClient implements WebSocket.Listener {
             try {
                 JsonObject message = JsonParser.parseString(text).getAsJsonObject();
                 String type = message.has("type") ? message.get("type").getAsString() : "";
+                if (type.equals("pong")) { // chỉ để giữ nhịp, không chuyển lên giao diện
+                    webSocket.request(1);
+                    return null;
+                }
                 if (type.equals("rmi_callback_failed")) {
                     handler.onMessage(message);
                     fail(new java.rmi.RemoteException("May chu khong goi duoc RMI callback. Kiem tra IP va cong callback cua desktop."));

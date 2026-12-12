@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.Point;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -46,6 +47,13 @@ class MacSupportTest {
     }
 
     @Test
+    void lenhChamGuiCheDoDaChon() {
+        Point point = new Point(-20, 305);
+        assertEquals("tap -20 305 mouse", NativeInput.tap("tap", point, true));
+        assertEquals("rclick -20 305 accessibility", NativeInput.tap("rclick", point, false));
+    }
+
+    @Test
     void thietBiAmThanhAoTheoHeDieuHanh() {
         assertEquals("CABLE Input", MicRouting.wanted(null, false));
         assertEquals("BlackHole", MicRouting.wanted("  ", true));
@@ -81,5 +89,12 @@ class MacSupportTest {
                 .endsWith("audio-helper/publish/" + LoopbackAudio.HELPER_EXE)));
         Path exe = Files.createFile(dir.resolve(LoopbackAudio.HELPER_MAC));
         assertEquals(exe.toAbsolutePath().normalize(), LoopbackAudio.firstExisting(List.of(dir.resolve("khong-co"), exe)));
+    }
+
+    @Test
+    void nhatKyChuotKhongLoiKhiKhongCoVungJavaFx() {
+        TouchMapper.Bounds awt = new TouchMapper.Bounds(0, 0, 1440, 900);
+        assertEquals("Chuot: dieu khien that; vung AWT 0,0 1440x900", PocketDockApp.mouseLog(awt, null));
+        assertTrue(PocketDockApp.mouseLog(awt, new TouchMapper.Bounds(0, 0, 1440, 900)).endsWith("vung JavaFX 0,0 1440x900"));
     }
 }

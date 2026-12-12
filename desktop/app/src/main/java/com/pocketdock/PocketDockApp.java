@@ -46,10 +46,15 @@ import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 
 public class PocketDockApp extends Application implements SignalingClient.Handler {
+    private static final long PEER_RESTART_COOLDOWN_NS = TimeUnit.SECONDS.toNanos(5);
+
     private SessionCommands sessionCommands;
     private String pendingApprovalDevice;
+    private boolean minimizeAfterPairing;
     private long signalingGeneration;
 
     // Địa chỉ máy chủ để app kết nối, và địa chỉ công khai để ghi vào mã QR cho điện thoại mở
@@ -60,14 +65,17 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private final ImageView qrView = new ImageView();
     private final Label countdownLabel = new Label();
     private final Label statusLabel = new Label();
+    private HBox statusBar;
+    private final Label lanNoticeLabel = new Label();
     private final Label peerLabel = new Label();
     private final Label channelLabel = new Label();
     private final Label mediaLabel = new Label();
     private final Label signalLabel = new Label();
     private final Label messagesLabel = new Label();
     private final Label touchLabel = new Label();
-    private long touchCount;
+    private volatile long touchCount;
     private MouseController mouse;
+    private boolean compatibleClicks = MouseController.compatibleClicksDefault();
     private boolean mouseTried;
     private final Label linkHint = new Label("Không quét được? Sao chép địa chỉ này:");
     private final TextField linkField = new TextField();
@@ -104,6 +112,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private volatile int peerGeneration;
     private Timeline reconnectTimer;
     private Timeline peerCheck;
+    private Long lastPeerRestartNs;
     private int reconnectAttempt;
     private long resumeDeadlineNs;
 
@@ -111,6 +120,17 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private volatile PeerSession peer;
     private final Deque<String> recentMessages = new ArrayDeque<>();
     // Mọi thao tác WebRTC chạy tuần tự trên một luồng riêng, để không làm đơ giao diện
+    // Cử chỉ chạm xử lý tuần tự trên luồng riêng để cuộn và kéo không bị khựng khi giao diện bận
+    private final ExecutorService gestureExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "gesture-input");
+        t.setDaemon(true);
+        return t;
+    });
+    private long lastGestureLabelNs;
+    private long scrollMessages;
+    private long scrollLastNs;
+    private long scrollMaxGapNs;
+    private long scrollFirstNs;
     private final ExecutorService worker = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "webrtc-worker");
         t.setDaemon(true);
@@ -129,7 +149,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     // Theo dõi tín hiệu từ điện thoại (nhịp tim 2 giây một lần)
     private Timeline ticker;
-    private long lastSignalNs;
+    private volatile long lastSignalNs;
     private boolean inGap;
     private int gapCount;
     private double longestGapSec;
@@ -156,7 +176,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             });
             if (launcherCheck) Platform.runLater(() -> {
                 try {
-                    if (!stage.isShowing() || stage.getScene().lookup("#server-address") == null)
+                    if (!stage.isShowing() || stage.getScene().lookup("#startup-view") == null)
                         throw new IllegalStateException("Startup screen did not open");
                     java.nio.file.Files.createDirectories(AppPaths.results());
                     java.nio.file.Files.writeString(AppPaths.results().resolve("launcher.txt"), "OK: startup screen opened\n");
@@ -168,13 +188,26 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     private void startConnected() {
         openDatabase();
+        if (db != null && SystemCheck.isMac()) {
+            try {
+                compatibleClicks = db.getSetting(SettingsView.KEY_COMPATIBLE_CLICKS,
+                        Boolean.toString(compatibleClicks)).equals("true");
+            } catch (RuntimeException e) {
+                EventLog.add("Khong doc duoc cai dat nhap tuong thich: " + e.getMessage());
+            }
+        }
+        AutoStack.onFailure(text -> Platform.runLater(() -> {
+            setStatus("Mất máy chủ hoặc đường hầm HTTPS: điện thoại không nối được nữa. Hãy mở lại ứng dụng. (" + text + ")");
+            setShown(retryButton, true);
+        }));
 
-        Label title = AppTheme.label("PocketDock", "brand");
-        Label mark = AppTheme.label("PD", "brand-mark");
-        VBox brand = new VBox(2, title, AppTheme.label("Kết nối thiết bị. Mở rộng khả năng.", "muted"));
-        HBox brandGroup = new HBox(12, mark, brand);
+        VBox brandText = new VBox(1,
+                AppTheme.label("PocketDock", "brand"),
+                AppTheme.label("Màn hình phụ & điều khiển cảm ứng", "brand-sub"));
+        HBox brandGroup = new HBox(12, AppTheme.brandMark(false), brandText);
         brandGroup.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(brandGroup, Priority.ALWAYS);
+        checkButton.getStyleClass().add("subtle");
         checkButton.setOnAction(e -> showSystemCheck());
         HBox header = new HBox(20, brandGroup, checkButton);
         header.setAlignment(Pos.CENTER_LEFT);
@@ -182,32 +215,49 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
         statusLabel.setWrapText(true);
         statusLabel.getStyleClass().add("status");
-        countdownLabel.getStyleClass().add("muted");
+        statusBar = AppTheme.statusBar(statusLabel);
+        lanNoticeLabel.setWrapText(true);
+        lanNoticeLabel.setMaxWidth(Double.MAX_VALUE);
+        lanNoticeLabel.getStyleClass().add("notice-banner");
+        setShown(lanNoticeLabel, false);
+
+        countdownLabel.getStyleClass().add("pill-badge");
         linkHint.getStyleClass().add("muted");
         linkHint.setWrapText(true);
         for (Label label : new Label[]{peerLabel, channelLabel, mediaLabel, signalLabel, messagesLabel, touchLabel}) {
             label.setWrapText(true);
             label.setMaxWidth(Double.MAX_VALUE);
         }
-        qrView.setFitWidth(240);
-        qrView.setFitHeight(240);
+        qrView.setFitWidth(224);
+        qrView.setFitHeight(224);
         qrView.setSmooth(false);
+        qrView.setAccessibleText("Mã QR để ghép nối điện thoại");
         linkField.setEditable(false);
         linkField.setMaxWidth(Double.MAX_VALUE);
+        linkField.getStyleClass().add("mono-box");
         linkField.setAccessibleText("Địa chỉ ghép nối điện thoại");
-        Button copyLink = new Button("Sao chép");
+        Button copyLink = new Button("Sao chép liên kết");
+        copyLink.getStyleClass().add("subtle");
         copyLink.setOnAction(e -> {
             ClipboardContent content = new ClipboardContent();
             content.putString(linkField.getText());
-            Clipboard.getSystemClipboard().setContent(content);
-            linkHint.setText("Đã sao chép. Mở địa chỉ này trên điện thoại.");
+            boolean copied = Clipboard.getSystemClipboard().setContent(content);
+            linkHint.setText(copied ? "Đã sao chép. Dán liên kết vào trình duyệt trên điện thoại."
+                    : "Chưa sao chép được. Bạn có thể chọn liên kết bên dưới để sao chép thủ công.");
         });
-        HBox linkRow = new HBox(8, linkField, copyLink);
+        HBox linkRow = new HBox(10, linkField, copyLink);
+        linkRow.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(linkField, Priority.ALWAYS);
         StackPane qrFrame = new StackPane(qrView);
-        qrFrame.setPadding(new Insets(8));
-        pairingCard = AppTheme.card(AppTheme.label("GHÉP NỐI THIẾT BỊ", "eyebrow"),
-                AppTheme.label("Quét mã để bắt đầu", "section-title"), qrFrame, countdownLabel, linkHint, linkRow);
+        qrFrame.getStyleClass().add("qr-frame");
+        VBox instructions = new VBox(12,
+                AppTheme.label("Quét mã bằng Camera trên điện thoại", "section-title"),
+                AppTheme.label("1. Đảm bảo điện thoại và máy Mac ở cùng mạng Wi-Fi.\n2. Mở Camera, quét mã QR và mở liên kết hiện ra.\n3. Bấm Cho phép khi hộp thoại xác nhận xuất hiện tại đây.", "muted"),
+                countdownLabel);
+        HBox pairing = new HBox(24, qrFrame, instructions);
+        pairing.setAlignment(Pos.CENTER_LEFT);
+        HBox.setHgrow(instructions, Priority.ALWAYS);
+        pairingCard = AppTheme.card(pairing, AppTheme.divider(), linkHint, linkRow);
         pairingCard.setMinWidth(0);
         pairingCard.setMaxWidth(Double.MAX_VALUE);
 
@@ -220,12 +270,15 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         systemAudioStatus.getStyleClass().add("muted");
         disconnectButton.getStyleClass().add("danger");
         disconnectButton.setOnAction(e -> disconnectDevice());
-        connectedCard = AppTheme.card(AppTheme.label("PHIÊN ĐANG HOẠT ĐỘNG", "eyebrow"),
+        connectedCard = AppTheme.card(
                 AppTheme.label("Âm thanh máy tính", "section-title"),
-                AppTheme.label("Truyền âm thanh đang phát sang loa điện thoại.", "muted"),
                 systemAudioButton, systemAudioStatus,
-                AppTheme.label("Webcam & micro điện thoại", "section-title"), mediaLabel,
-                AppTheme.label("Bật webcam hoặc micro tại trang điều khiển trên điện thoại.", "muted"), disconnectButton);
+                AppTheme.divider(),
+                AppTheme.label("Webcam & micro điện thoại", "section-title"),
+                mediaLabel,
+                AppTheme.label("Bật webcam hoặc micro tại trang điều khiển trên điện thoại.", "muted"),
+                AppTheme.divider(),
+                disconnectButton);
         connectedCard.setMinWidth(0);
         connectedCard.setMaxWidth(Double.MAX_VALUE);
         VBox diagnostics = new VBox(10, peerLabel, channelLabel, signalLabel, messagesLabel, touchLabel);
@@ -235,27 +288,16 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         controls.setMinWidth(0);
         HBox.setHgrow(controls, Priority.ALWAYS);
 
-        VBox guide = AppTheme.card(AppTheme.label("BẮT ĐẦU NHANH", "eyebrow"),
-                AppTheme.label("01  Cùng một mạng Wi-Fi", "section-title"),
-                AppTheme.label("Kết nối điện thoại và máy tính vào cùng mạng.", "muted"),
-                AppTheme.label("02  Quét mã QR", "section-title"),
-                AppTheme.label("Dùng camera điện thoại để mở trang điều khiển. Không cần cài ứng dụng.", "muted"),
-                AppTheme.label("03  Cho phép kết nối", "section-title"),
-                AppTheme.label("Xác nhận thiết bị trên máy tính, rồi chọn chức năng trên điện thoại.", "muted"));
-        guide.setPrefWidth(245);
-        guide.setMinWidth(215);
-        VBox privacy = new VBox(6, AppTheme.label("Bạn luôn nắm quyền", "section-title"),
-                AppTheme.label("Chỉ cho phép thiết bị bạn nhận ra. Có thể ngắt kết nối bất cứ lúc nào.", "muted"));
-        privacy.getStyleClass().add("soft-panel");
-        guide.getChildren().add(privacy);
-        HBox workspace = new HBox(20, controls, guide);
-        workspace.setAlignment(Pos.TOP_LEFT);
         retryButton.getStyleClass().add("primary");
         retryButton.setOnAction(e -> connect());
-        VBox root = new VBox(16, AppTheme.label("Không gian kết nối", "page-title"),
-                statusLabel, retryButton, workspace);
+        VBox root = new VBox(16,
+                AppTheme.label("Kết nối điện thoại", "page-title"),
+                statusBar,
+                lanNoticeLabel,
+                retryButton,
+                controls);
         root.getStyleClass().add("page");
-        root.setMaxWidth(1050);
+        root.setMaxWidth(840);
         StackPane centered = new StackPane(root);
         centered.setAlignment(Pos.TOP_CENTER);
         ScrollPane connectPane = new ScrollPane(centered);
@@ -263,7 +305,8 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         Tab connectTab = new Tab("Kết nối", connectPane);
         devicesView = new DevicesView(() -> db, name -> sessionActive && name.equals(currentDevice));
         Tab devicesTab = new Tab("Thiết bị & lịch sử", devicesView.node());
-        ScrollPane settingsPane = new ScrollPane(new SettingsView(db, SERVER, PUBLIC_URL).node());
+        ScrollPane settingsPane = new ScrollPane(
+                new SettingsView(db, SERVER, PUBLIC_URL, compatibleClicks, this::setCompatibleClicks).node());
         settingsPane.setFitToWidth(true);
         Tab settingsTab = new Tab("Cài đặt", settingsPane);
         for (Tab tab : new Tab[]{connectTab, devicesTab, settingsTab}) tab.setClosable(false);
@@ -299,6 +342,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         if (client != null) client.close();
         if (sessionCommands != null) sessionCommands.close();
         worker.execute(RtcRuntime::shutdown);
+        gestureExecutor.shutdownNow();
         worker.shutdown();
         try {
             worker.awaitTermination(3, TimeUnit.SECONDS);
@@ -380,11 +424,13 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                 resumeToken = null;
             }
             case "session_created" -> {
+                minimizeAfterPairing = false;
                 sessionId = m.get("sessionId").getAsString();
                 deviceGone = false;
                 resumeToken = null;
                 sessionActive = false;
                 phoneAway = false;
+                lastPeerRestartNs = null;
                 reconnectAttempt = 0;
                 iceServers = m.has("iceServers") && m.get("iceServers").isJsonArray()
                         ? m.getAsJsonArray("iceServers") : new JsonArray();
@@ -420,6 +466,13 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                 phoneAway = false;
                 EventLog.add("May chu bao: dien thoai da quay lai");
                 keepOrRestartPeer("dien thoai quay lai");
+            }
+            case "restart_request" -> {
+                if (sessionActive && !phoneAway && !resumeMode
+                        && (lastPeerRestartNs == null
+                        || System.nanoTime() - lastPeerRestartNs >= PEER_RESTART_COOLDOWN_NS)) {
+                    restartPeer("dien thoai bao ket noi truc tiep that bai");
+                }
             }
             case "resumed" -> {
                 resumeMode = false;
@@ -491,9 +544,12 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         String link = JoinLink.build(PUBLIC_URL, sessionId, token);
         qrView.setImage(QrImage.render(link, 240));
         linkField.setText(link);
-        linkHint.setText("Không quét được? Mở địa chỉ này trên điện thoại:");
+        linkHint.setText("Không quét được? Sao chép liên kết này gửi sang điện thoại:");
         showOnly(true, true, false);
-        setStatus("Quét mã QR bằng camera điện thoại để kết nối.");
+        setStatus("Sẵn sàng ghép nối");
+        String lan = AutoStack.lanNotice();
+        lanNoticeLabel.setText(lan == null ? "" : lan);
+        setShown(lanNoticeLabel, lan != null && !lan.isBlank());
         startCountdown(expiresInSec);
     }
 
@@ -507,7 +563,10 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         AppTheme.apply(alert.getDialogPane().getScene());
         alert.setTitle("PocketDock");
         alert.setHeaderText("Thiết bị “" + device + "” muốn kết nối");
-        alert.setContentText("Chỉ cho phép nếu đó là thiết bị của bạn.");
+        Label instruction = AppTheme.label("Chỉ cho phép nếu đó là thiết bị của bạn.", "muted");
+        CheckBox minimize = new CheckBox("Thu nhỏ PocketDock khi điều khiển sẵn sàng");
+        minimize.setSelected(SystemCheck.isMac() && MouseController.enabled());
+        alert.getDialogPane().setContent(new VBox(10, instruction, minimize));
         ButtonType allow = new ButtonType("Cho phép", ButtonBar.ButtonData.OK_DONE);
         ButtonType deny = new ButtonType("Từ chối", ButtonBar.ButtonData.CANCEL_CLOSE);
         alert.getButtonTypes().setAll(allow, deny);
@@ -519,6 +578,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         if (deviceGone) return; // điện thoại đã rời trong lúc hộp thoại đang mở
 
         if (result.isPresent() && result.get() == allow) {
+            minimizeAfterPairing = minimize.isSelected();
             pendingApprovalDevice = device;
             setStatus("Đang chờ máy chủ xác nhận cho phép: " + device);
             client.send("approve");
@@ -585,9 +645,10 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         PeerSession session = new PeerSession(iceServers, new PeerSession.Listener() {
             @Override
             public void onSignal(JsonObject message) {
-                if (generation != peerGeneration) return;
-                SignalingClient c = client;
-                if (c != null) c.send(message);
+                deliverPeerEvent(generation, () -> {
+                    SignalingClient c = client;
+                    if (c != null) c.send(message);
+                });
             }
 
             @Override
@@ -608,8 +669,61 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             }
 
             @Override
+            public void onControlReady() {
+                deliverPeerEvent(generation, () -> {
+                    if (!sessionActive || !minimizeAfterPairing) return;
+                    minimizeAfterPairing = false;
+                    stage.setIconified(true);
+                });
+            }
+
+            @Override
             public void onControlMessage(String text) {
+                if (GestureInput.isGesture(text)) {
+                    // Cử chỉ đi thẳng sang luồng riêng, không chờ luồng giao diện (đang vẽ hình và hộp thoại)
+                    lastSignalNs = System.nanoTime();
+                    gestureExecutor.execute(() -> { if (generation == peerGeneration) handleGesture(text); });
+                    return;
+                }
                 deliverPeerEvent(generation, () -> handleControlText(text));
+            }
+
+            @Override
+            public boolean supportsRemoteInput() {
+                return MouseController.enabled() && SystemCheck.isDesktopPlatform();
+            }
+
+            @Override
+            public boolean supportsPermissionStatus() {
+                return SystemCheck.isMac();
+            }
+
+            @Override
+            public void onPermissionStatusRequest(Consumer<MacChecks.Permissions> reply) {
+                worker.execute(() -> {
+                    MacChecks.Permissions permissions = new MacChecks.Permissions(null, null);
+                    try {
+                        if (generation == peerGeneration) permissions = MacChecks.readPermissions();
+                    } finally {
+                        reply.accept(permissions);
+                    }
+                });
+            }
+
+            @Override
+            public void onRemoteInput(RemoteInput.Command command, BooleanSupplier active, Consumer<Boolean> reply) {
+                if (generation != peerGeneration) return;
+                lastSignalNs = System.nanoTime();
+                // Dùng chung hàng đợi với cử chỉ màn hình để giữ thứ tự khi đổi chế độ.
+                gestureExecutor.execute(() -> {
+                    if (generation != peerGeneration || !active.getAsBoolean()) return;
+                    MouseController controller = mouseController(null);
+                    if (controller == null) {
+                        reply.accept(false);
+                    } else {
+                        controller.remoteInput(command, () -> generation == peerGeneration && active.getAsBoolean(), reply);
+                    }
+                });
             }
 
             @Override
@@ -692,6 +806,8 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     /** Dựng lại kết nối trực tiếp mà vẫn giữ nguyên phiên (không ghi đóng phiên vào CSDL). */
     private void restartPeer(String reason) {
+        if (peerCheck != null) peerCheck.stop();
+        lastPeerRestartNs = System.nanoTime();
         EventLog.add("Dung lai ket noi truc tiep: " + reason);
         SignalingClient c = client;
         if (c != null) c.send("restart");
@@ -815,6 +931,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     /** Gọi trên luồng giao diện. */
     private void closePeer() {
+        minimizeAfterPairing = false;
         endDbSession();
         teardownPeer();
     }
@@ -844,7 +961,13 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     private void handleControlText(String text) {
         lastSignalNs = System.nanoTime();
+        MouseController alive = mouse;
+        if (alive != null) alive.keepAlive();
         if (text.contains("\"hb\"")) return; // nhịp tim chỉ dùng để theo dõi, không hiện ra
+        if (GestureInput.isGesture(text)) {
+            handleGesture(text);
+            return;
+        }
         if (text.contains("\"touch\"")) {
             handleTouch(text);
             return;
@@ -853,6 +976,53 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         recentMessages.addLast(text);
         while (recentMessages.size() > 4) recentMessages.removeFirst();
         messagesLabel.setText("Tin nhắn từ điện thoại:\n" + String.join("\n", recentMessages));
+    }
+
+    /** Cử chỉ đã được điện thoại nhận diện (chạm, giữ, kéo, cuộn, thu phóng): dịch thành thao tác con trỏ. Chạy ngoài luồng giao diện. */
+    private void handleGesture(String text) {
+        try {
+            JsonObject o = JsonParser.parseString(text).getAsJsonObject();
+            MouseController mc = mouseController(null); // luồng này không được gọi JavaFX Screen
+            if (mc == null) return;
+            String kind = GestureInput.handle(o, mc.bounds(), mc);
+            if (kind == null) {
+                EventLog.add("Cu chi khong hop le: " + text);
+                return;
+            }
+            long now = System.nanoTime();
+            if (kind.equals("scroll")) trackScroll(o, now);
+            else if (!kind.equals("drag") && !kind.equals("zoom") && !kind.equals("hover")) EventLog.add("Cu chi: " + kind);
+            touchCount++;
+            if (now - lastGestureLabelNs > 250_000_000L) { // tránh bắt giao diện vẽ lại 60 lần mỗi giây
+                lastGestureLabelNs = now;
+                long count = touchCount;
+                Platform.runLater(() -> touchLabel.setText("Cử chỉ từ điện thoại: " + count + " tin, mới nhất: " + kind));
+            }
+        } catch (RuntimeException e) {
+            EventLog.add("Loi khi xu ly cu chi (" + e + "): " + text);
+        }
+    }
+
+    /** Đo độ đều của tin cuộn đến: nhật ký cuối mỗi lần cuộn để biết khựng do mạng hay do nơi khác. */
+    private void trackScroll(JsonObject o, long now) {
+        String phase = o.has("p") ? o.get("p").getAsString() : "c";
+        if (phase.equals("b") || scrollMessages == 0) {
+            EventLog.add("Cu chi: cuon bat dau");
+            scrollMessages = 0;
+            scrollMaxGapNs = 0;
+            scrollFirstNs = now;
+        } else if (scrollLastNs != 0) {
+            scrollMaxGapNs = Math.max(scrollMaxGapNs, now - scrollLastNs);
+        }
+        scrollMessages++;
+        scrollLastNs = now;
+        if (phase.equals("e") && scrollMessages > 3) {
+            double spanMs = (now - scrollFirstNs) / 1e6;
+            EventLog.add(String.format(java.util.Locale.ROOT, "Cuon: %d tin trong %.0f ms (trung binh %.1f ms/tin), khoang cach lon nhat %.0f ms",
+                    scrollMessages, spanMs, spanMs / Math.max(1, scrollMessages - 1), scrollMaxGapNs / 1e6));
+            scrollMessages = 0;
+            scrollLastNs = 0;
+        }
     }
 
     /** Nhận tọa độ chạm từ điện thoại, đổi sang tọa độ màn hình, ghi log và điều khiển chuột thật khi được bật. */
@@ -884,20 +1054,31 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     }
 
     /** Tạo bộ điều khiển chuột ở lần chạm đầu tiên. Trả về null nếu không bật (chỉ ghi log). */
-    private MouseController mouseController(TouchMapper.Bounds javafxBounds) {
+    /** Dòng nhật ký mô tả vùng chuột. javafxBounds có thể null khi gọi từ luồng không phải luồng giao diện. */
+    static String mouseLog(TouchMapper.Bounds awt, TouchMapper.Bounds javafxBounds) {
+        return "Chuot: dieu khien that; vung AWT " + awt.x() + "," + awt.y() + " " + awt.width() + "x" + awt.height()
+                + (javafxBounds == null ? "" : ", vung JavaFX " + javafxBounds.x() + "," + javafxBounds.y() + " "
+                + javafxBounds.width() + "x" + javafxBounds.height());
+    }
+
+    private synchronized MouseController mouseController(TouchMapper.Bounds javafxBounds) {
         if (!mouseTried) {
             mouseTried = true;
             mouse = MouseController.tryCreate();
             if (mouse != null) {
+                mouse.setCompatibleClicks(compatibleClicks);
                 TouchMapper.Bounds awt = mouse.bounds();
-                EventLog.add("Chuot: dieu khien that bang Robot; vung AWT " + awt.x() + "," + awt.y() + " "
-                        + awt.width() + "x" + awt.height() + ", vung JavaFX " + javafxBounds.x() + ","
-                        + javafxBounds.y() + " " + javafxBounds.width() + "x" + javafxBounds.height());
+                EventLog.add(mouseLog(awt, javafxBounds));
             } else {
                 EventLog.add("Chuot: khong dieu khien chuot that (chi ghi log)");
             }
         }
         return mouse;
+    }
+
+    private synchronized void setCompatibleClicks(boolean enabled) {
+        compatibleClicks = enabled;
+        if (mouse != null) mouse.setCompatibleClicks(enabled);
     }
 
     private void handleRemoteMedia(String kind, boolean on, String detail) {
@@ -944,12 +1125,11 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             muteButton.setText(now ? "Bật lại tiếng micro điện thoại" : "Tắt tiếng micro điện thoại");
             setPhoneMicMuted(now);
         });
-        Label warning = new Label("Dùng tai nghe để tránh bị hú");
-        warning.setStyle("-fx-text-fill: #888888;");
+        Label warning = AppTheme.label("Dùng tai nghe để tránh bị hú", "muted");
 
         HBox bar = new HBox(14, previewInfo, flipBox, muteButton, warning);
         bar.setAlignment(Pos.CENTER_LEFT);
-        bar.setPadding(new Insets(8));
+        bar.getStyleClass().add("preview-bar");
 
         BorderPane pane = new BorderPane(center);
         pane.setBottom(bar);
@@ -1085,10 +1265,14 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private void setStatus(String text) {
         statusLabel.setText(text);
         statusLabel.getStyleClass().removeAll("status-error", "status-waiting");
-        if (text.startsWith("Không") || text.startsWith("Lỗi") || text.startsWith("Mất"))
+        if (statusBar != null) statusBar.getStyleClass().removeAll("status-bar-error", "status-bar-waiting");
+        if (text.startsWith("Không") || text.startsWith("Lỗi") || text.startsWith("Mất")) {
             statusLabel.getStyleClass().add("status-error");
-        else if (text.startsWith("Đang") || text.startsWith("Chờ") || text.startsWith("Điện thoại tạm"))
+            if (statusBar != null) statusBar.getStyleClass().add("status-bar-error");
+        } else if (text.startsWith("Đang") || text.startsWith("Chờ") || text.startsWith("Điện thoại tạm")) {
             statusLabel.getStyleClass().add("status-waiting");
+            if (statusBar != null) statusBar.getStyleClass().add("status-bar-waiting");
+        }
     }
 
     private static String env(String key, String fallback) {

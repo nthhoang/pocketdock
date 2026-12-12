@@ -4,15 +4,19 @@ import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import javafx.beans.property.ReadOnlyStringWrapper;
-import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Alert;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TableColumn;
 import javafx.scene.control.TableView;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 
 /** Tab "Thiết bị": danh sách thiết bị đã ghép nối và các phiên gần đây, đọc từ cơ sở dữ liệu. */
@@ -22,59 +26,72 @@ public final class DevicesView {
     private final TableView<Database.DeviceRow> devices = new TableView<>();
     private final TableView<Database.SessionRow> sessions = new TableView<>();
     private final Label message = new Label();
-    private final VBox root = new VBox(8);
+    private final ScrollPane scrollPane = new ScrollPane();
 
     /** inUse cho biết thiết bị (theo tên) có đang kết nối không, để không cho xóa nhầm. */
     public DevicesView(Supplier<Database> dbSupplier, Predicate<String> inUse) {
         this.dbSupplier = dbSupplier;
         this.inUse = inUse;
 
-        TableColumn<Database.DeviceRow, String> dName = column("Thiết bị", 160, Database.DeviceRow::name);
-        TableColumn<Database.DeviceRow, String> dFirst = column("Lần đầu", 130, r -> UiText.time(r.firstSeen()));
-        TableColumn<Database.DeviceRow, String> dLast = column("Gần nhất", 130, r -> UiText.time(r.lastSeen()));
-        TableColumn<Database.DeviceRow, String> dCount = column("Số lần", 60, r -> String.valueOf(r.timesConnected()));
+        TableColumn<Database.DeviceRow, String> dName = column("Thiết bị", 180, Database.DeviceRow::name);
+        TableColumn<Database.DeviceRow, String> dFirst = column("Lần đầu", 140, r -> UiText.time(r.firstSeen()));
+        TableColumn<Database.DeviceRow, String> dLast = column("Gần nhất", 140, r -> UiText.time(r.lastSeen()));
+        TableColumn<Database.DeviceRow, String> dCount = column("Số lần", 70, r -> String.valueOf(r.timesConnected()));
         devices.getColumns().add(dName);
         devices.getColumns().add(dFirst);
         devices.getColumns().add(dLast);
         devices.getColumns().add(dCount);
-        devices.setPlaceholder(new Label("Chưa có thiết bị nào"));
-        devices.setPrefHeight(200);
+        devices.setPlaceholder(AppTheme.label("Chưa có thiết bị nào", "muted"));
+        devices.setPrefHeight(180);
         devices.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 
-        TableColumn<Database.SessionRow, String> sName = column("Thiết bị", 130, Database.SessionRow::deviceName);
-        TableColumn<Database.SessionRow, String> sStart = column("Bắt đầu", 130, r -> UiText.time(r.startedAt()));
-        TableColumn<Database.SessionRow, String> sLength = column("Thời lượng", 90, r -> UiText.duration(r.startedAt(), r.endedAt()));
-        TableColumn<Database.SessionRow, String> sReason = column("Kết thúc vì", 150, r -> UiText.reason(r.endReason()));
+        TableColumn<Database.SessionRow, String> sName = column("Thiết bị", 150, Database.SessionRow::deviceName);
+        TableColumn<Database.SessionRow, String> sStart = column("Bắt đầu", 140, r -> UiText.time(r.startedAt()));
+        TableColumn<Database.SessionRow, String> sLength = column("Thời lượng", 100, r -> UiText.duration(r.startedAt(), r.endedAt()));
+        TableColumn<Database.SessionRow, String> sReason = column("Kết thúc vì", 160, r -> UiText.reason(r.endReason()));
         sessions.getColumns().add(sName);
         sessions.getColumns().add(sStart);
         sessions.getColumns().add(sLength);
         sessions.getColumns().add(sReason);
-        sessions.setPlaceholder(new Label("Chưa có phiên nào"));
-        sessions.setPrefHeight(260);
+        sessions.setPlaceholder(AppTheme.label("Chưa có phiên nào", "muted"));
+        sessions.setPrefHeight(240);
         sessions.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
-        javafx.scene.layout.VBox.setVgrow(sessions, javafx.scene.layout.Priority.ALWAYS);
 
         Button refreshButton = new Button("Làm mới");
+        refreshButton.getStyleClass().add("subtle");
         refreshButton.setOnAction(e -> refresh());
         Button deleteButton = new Button("Xóa thiết bị đã chọn");
         deleteButton.getStyleClass().add("danger");
         deleteButton.setOnAction(e -> deleteSelected());
         deleteButton.disableProperty().bind(devices.getSelectionModel().selectedItemProperty().isNull());
 
-        Label devicesTitle = new Label("Thiết bị đã ghép nối");
-        devicesTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;");
-        Label sessionsTitle = new Label("Các phiên gần đây");
-        sessionsTitle.setStyle("-fx-font-weight: bold; -fx-font-size: 14px;");
-        message.setWrapText(true);
+        Label devicesTitle = AppTheme.label("Thiết bị đã ghép nối", "section-title");
+        Region spacer = new Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox devicesHeader = new HBox(10, devicesTitle, spacer, refreshButton, deleteButton);
+        devicesHeader.setAlignment(Pos.CENTER_LEFT);
 
+        Label sessionsTitle = AppTheme.label("Các phiên gần đây", "section-title");
+        message.setWrapText(true);
+        message.getStyleClass().add("muted");
+
+        VBox root = new VBox(16,
+                new VBox(4,
+                        AppTheme.label("Thiết bị & lịch sử", "page-title"),
+                        AppTheme.label("Quản lý thiết bị đã ghép nối và xem lại các lần sử dụng.", "muted")),
+                AppTheme.card(devicesHeader, devices),
+                AppTheme.card(sessionsTitle, sessions, message));
         root.getStyleClass().add("page");
-        root.getChildren().addAll(AppTheme.label("Thiết bị & lịch sử", "page-title"), AppTheme.label("Quản lý thiết bị đã ghép nối và xem lại các lần sử dụng.", "muted"), devicesTitle, devices, new HBox(8, refreshButton, deleteButton),
-                sessionsTitle, sessions, message);
-        root.setPadding(new Insets(26));
+        root.setMaxWidth(860);
+
+        StackPane centered = new StackPane(root);
+        centered.setAlignment(Pos.TOP_CENTER);
+        scrollPane.setContent(centered);
+        scrollPane.setFitToWidth(true);
     }
 
     public Node node() {
-        return root;
+        return scrollPane;
     }
 
     /** Đọc lại dữ liệu. Gọi trên luồng giao diện. Không bao giờ ném lỗi ra ngoài. */

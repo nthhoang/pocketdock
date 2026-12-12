@@ -26,6 +26,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -53,10 +54,72 @@ private class Room(val session: SessionStore.Session, val controlToken: String? 
     }
     // Một bên đang tạm vắng thì trường tương ứng là null
     @Volatile
-    var desktop: WebSocketSession? = null
+    var desktop: ClientSocket? = null
 
     @Volatile
-    var phone: WebSocketSession? = null
+    var phone: ClientSocket? = null
+}
+
+private sealed interface Outbound {
+    data class Text(val text: String) : Outbound
+    data class Close(val reason: String) : Outbound
+}
+
+/** Hàng đợi gửi ra theo từng kết nối để gửi/đóng WebSocket không giữ khóa chung của coordinator. */
+private class ClientSocket(private val session: WebSocketSession) {
+    private val queue = Channel<Outbound>(64)
+
+    fun sendMsg(text: String) {
+        enqueue(Outbound.Text(text))
+    }
+
+    fun closeQuietly(reason: String) {
+        enqueue(Outbound.Close(reason))
+        queue.close()
+    }
+
+    private fun enqueue(item: Outbound) {
+        val result = queue.trySend(item)
+        if (result.isFailure && !result.isClosed) {
+            queue.cancel()
+            session.cancel("WebSocket outbound queue is full")
+        }
+    }
+
+    fun finish() {
+        queue.close()
+    }
+
+    suspend fun pump() {
+        try {
+            for (item in queue) {
+                when (item) {
+                    is Outbound.Text -> {
+                        val sent = withTimeoutOrNull(5_000) {
+                            session.send(Frame.Text(item.text))
+                        }
+                        if (sent == null) {
+                            session.cancel("WebSocket send timed out")
+                            return
+                        }
+                    }
+                    is Outbound.Close -> {
+                        val closed = withTimeoutOrNull(2_000) {
+                            session.close(CloseReason(CloseReason.Codes.NORMAL, item.reason))
+                        }
+                        if (closed == null) session.cancel("WebSocket close timed out")
+                        break
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            session.cancel("WebSocket writer failed")
+        } finally {
+            queue.cancel()
+        }
+    }
 }
 
 private data class CallbackEvent(val state: String? = null, val device: String? = null)
@@ -89,29 +152,10 @@ private fun msg(type: String, vararg fields: Pair<String, Any?>): String = build
     }
 }.toString()
 
-private suspend fun WebSocketSession.sendMsg(text: String) {
-    try {
-        send(Frame.Text(text))
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        // bên kia đã rời, bỏ qua
-    }
-}
-
-private suspend fun WebSocketSession.closeQuietly(reason: String) {
-    try {
-        close(CloseReason(CloseReason.Codes.NORMAL, reason))
-    } catch (e: CancellationException) {
-        throw e
-    } catch (e: Exception) {
-        // đã đóng, bỏ qua
-    }
-}
-
 class SessionCoordinator(private val store: SessionStore, private val iceServers: JsonArray) : AutoCloseable {
     private val mutex = Mutex()
-    private class Connection(val self: WebSocketSession, val clientKey: String) {
+    private val legacyIceServers = stunOnly(iceServers)
+    private class Connection(val self: ClientSocket, val clientKey: String) {
         var myRoom: Room? = null
         var joinedRoom: Room? = null
     }
@@ -150,6 +194,13 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
             mutex.withLock {
                 if (rooms[room.session.id] !== room || room.callback !== delivery) return@withLock
                 delivery.discard()
+                // Khi máy tính đã tạm vắng trong phiên đang kết nối (ví dụ rớt mạng LAN), lỗi gọi ngược
+                // DESKTOP_AWAY là bình thường: giữ nguyên phòng trong cửa sổ 90 giây để máy tính đăng ký lại
+                // callback khi nối lại.
+                if (room.desktop == null && room.session.state == SessionStore.State.CONNECTED) {
+                    room.callback = null
+                    return@withLock
+                }
                 room.desktop?.sendMsg(msg("rmi_callback_failed"))
                 dropRoom(room, "rmi_callback_failed")
             }
@@ -184,7 +235,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
         }
     }
 
-    private suspend fun dropRoom(room: Room, reason: String) {
+    private fun dropRoom(room: Room, reason: String) {
         val phone = room.phone
         room.session.state = SessionStore.State.EXPIRED
         emit(room, CallbackEvent(state = "ENDED"))
@@ -267,11 +318,14 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
         room.session.state.name
     }
 
-    private suspend fun approveRoom(room: Room): Boolean {
+    private fun roomIceServers(room: Room): JsonArray =
+        if (room.controlToken == null) legacyIceServers else iceServers
+
+    private fun approveRoom(room: Room): Boolean {
         if (room.desktop == null || room.phone == null || !store.approve(room.session.id)) return false
         room.waitingExpiry?.cancel()
         room.waitingExpiry = null
-        room.phone?.sendMsg(msg("joined", "iceServers" to iceServers,
+        room.phone?.sendMsg(msg("joined", "iceServers" to roomIceServers(room),
             "resumeToken" to store.resumeToken(room.session.id, SessionStore.Role.PHONE),
             "resumeWindowSec" to windowSec))
         room.desktop?.sendMsg(msg("resume_info",
@@ -281,7 +335,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
         return true
     }
 
-    private suspend fun rejectRoom(room: Room) {
+    private fun rejectRoom(room: Room) {
         val phone = room.phone
         emit(room, CallbackEvent(state = "REJECTED"))
         store.reject(room.session.id)
@@ -291,7 +345,9 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
 
     fun install(route: Route) {
         route.webSocket("/ws") {
-            val connection = Connection(this,
+            val client = ClientSocket(this)
+            val sender = launch { client.pump() }
+            val connection = Connection(client,
                 call.request.headers["CF-Connecting-IP"]
                     ?: call.request.headers["X-Forwarded-For"]?.substringBefore(',')?.trim()
                     ?: call.request.local.remoteHost)
@@ -302,16 +358,21 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                     if (!mutex.withLock { process(connection, m) }) break
                 }
             } finally {
-                withContext(NonCancellable) { mutex.withLock { disconnected(connection) } }
+                withContext(NonCancellable) {
+                    mutex.withLock { disconnected(connection) }
+                    client.finish()
+                    withTimeoutOrNull(1_500) { sender.join() }
+                    sender.cancel()
+                }
             }
         }
     }
 
-    private suspend fun process(connection: Connection, m: JsonObject): Boolean = with(connection) {
+    private fun process(connection: Connection, m: JsonObject): Boolean = with(connection) {
         val self = connection.self
-        // All events and RMI commands share the coordinator mutex.
-        suspend fun sendMsg(text: String) = self.sendMsg(text)
-        suspend fun closeQuietly(reason: String) = self.closeQuietly(reason)
+        // All events and RMI commands share the coordinator mutex; network writes run on each socket's sender.
+        fun sendMsg(text: String) = self.sendMsg(text)
+        fun closeQuietly(reason: String) = self.closeQuietly(reason)
         when (m.str("type")) {
             "create_session" -> {
                 if (joinedRoom != null) return@with true
@@ -327,7 +388,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                         "sessionId" to session.id,
                         "token" to session.token,
                         "expiresInSec" to store.ttlMillis / 1000,
-                        "iceServers" to iceServers,
+                        "iceServers" to legacyIceServers,
                     )
                 )
                 scheduleWaitingExpiry(room)
@@ -423,7 +484,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                                 msg(
                                     "resumed",
                                     "role" to "phone",
-                                    "iceServers" to iceServers,
+                                    "iceServers" to roomIceServers(room),
                                     "resumeToken" to result.newToken,
                                     "resumeWindowSec" to windowSec,
                                 )
@@ -439,7 +500,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                                 msg(
                                     "resumed",
                                     "role" to "desktop",
-                                    "iceServers" to iceServers,
+                                    "iceServers" to roomIceServers(room),
                                     "resumeToken" to result.newToken,
                                     "resumeWindowSec" to windowSec,
                                     "phonePresent" to (room.phone != null),
@@ -495,8 +556,25 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
                 room.phone?.sendMsg(msg("restart"))
             }
 
+            // Điện thoại báo kết nối trực tiếp thất bại trong khi WebSocket vẫn mở: chuyển cho máy tính dựng lại
+            "restart_request" -> {
+                val room = joinedRoom ?: return@with true
+                if (room.phone !== self) return@with true
+                if (room.session.state != SessionStore.State.CONNECTED) return@with true
+                room.desktop?.sendMsg(msg("restart_request"))
+            }
+
             // Điện thoại hỏi thăm định kỳ để biết đường truyền tới máy chủ còn sống không
             "ping" -> sendMsg(msg("pong"))
+
+            "leave" -> {
+                val room = joinedRoom ?: return@with true
+                if (room.phone !== self || room.session.state != SessionStore.State.CONNECTED) return@with true
+                val desktop = room.desktop
+                dropRoom(room, "phone_left")
+                desktop?.sendMsg(msg("device_left"))
+                return@with false
+            }
 
             "bye" -> {
                 myRoom?.let {
@@ -512,7 +590,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
         true
     }
 
-    private suspend fun disconnected(connection: Connection) = with(connection) {
+    private fun disconnected(connection: Connection) = with(connection) {
         val self = connection.self
         myRoom?.let { room ->
             if (rooms[room.session.id] === room && room.desktop === self) {

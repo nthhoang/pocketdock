@@ -34,10 +34,12 @@ public final class SystemCheckView {
 
         output.setEditable(false);
         summary.setWrapText(true);
+        summary.getStyleClass().add("pill-badge");
         output.setWrapText(true);
-        output.setStyle("-fx-font-family: monospace;");
+        output.getStyleClass().add("mono-box");
         VBox.setVgrow(output, Priority.ALWAYS);
 
+        runButton.getStyleClass().add("primary");
         runButton.setOnAction(e -> run());
         copyButton.setOnAction(e -> {
             ClipboardContent content = new ClipboardContent();
@@ -59,9 +61,10 @@ public final class SystemCheckView {
             }
         });
         Button closeButton = new Button("Đóng");
+        closeButton.getStyleClass().add("subtle");
         closeButton.setOnAction(e -> stage.hide());
 
-        HBox buttons = new HBox(8, runButton, copyButton, exportButton, closeButton);
+        HBox buttons = new HBox(10, runButton, copyButton, exportButton, closeButton);
         if (SystemCheck.isMac()) {
             Button permissions = new Button("Cấp quyền macOS");
             permissions.setOnAction(e -> {
@@ -78,10 +81,11 @@ public final class SystemCheckView {
             });
             buttons.getChildren().add(3, permissions);
         }
-        Label intro = new Label("Báo cáo cho biết máy còn thiếu gì để PocketDock chạy được.");
-        VBox root = new VBox(8, intro, summary, output, buttons);
-        root.setPadding(new Insets(12));
-        stage.setScene(AppTheme.apply(new Scene(root, 740, 600)));
+        Label heading = AppTheme.label("Kiểm tra hệ thống", "page-title");
+        Label intro = AppTheme.label("Báo cáo cho biết máy còn thiếu gì để PocketDock chạy ổn định.", "muted");
+        VBox root = new VBox(12, heading, intro, summary, output, buttons);
+        root.setPadding(new Insets(22));
+        stage.setScene(AppTheme.apply(new Scene(root, 760, 620)));
     }
 
     public void show() {

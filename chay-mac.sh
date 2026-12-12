@@ -17,9 +17,11 @@ if [[ -z "${JAVA_HOME:-}" ]]; then
     exit 1
 fi
 
-if [[ ! -x "$ROOT/desktop/audio-helper-mac/build/pocketdock-audio-helper" ]]; then
+HELPER_DIR="$ROOT/desktop/audio-helper-mac"
+HELPER="$HELPER_DIR/build/pocketdock-audio-helper"
+if [[ ! -x "$HELPER" || "$HELPER_DIR/main.swift" -nt "$HELPER" || "$HELPER_DIR/build.sh" -nt "$HELPER" ]]; then
     echo 'Đang build chương trình phụ âm thanh (Swift)...'
-    POCKETDOCK_HELPER_ARCHS="$(uname -m)" "$ROOT/desktop/audio-helper-mac/build.sh"
+    POCKETDOCK_HELPER_ARCHS="$(uname -m)" "$HELPER_DIR/build.sh"
 fi
 echo 'Đang chuẩn bị máy chủ...'
 (cd "$ROOT/server" && ./gradlew --console=plain -q installDist)

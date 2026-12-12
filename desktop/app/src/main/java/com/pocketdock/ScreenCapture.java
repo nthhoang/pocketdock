@@ -43,6 +43,10 @@ public final class ScreenCapture {
                 return null;
             }
             DesktopSource first = screens.get(0);
+            if (screens.size() > 1) {
+                EventLog.add("Nguon hinh: co " + screens.size() + " man hinh; chi chup man hinh dau tien, chuot ap dung cho man hinh chinh."
+                        + " Hay dat man hinh chinh lam man hinh dau tien neu chuot bi lech");
+            }
             source = new VideoDesktopSource();
             source.setFrameRate(quality.fps());
             source.setMaxFrameSize(quality.width(), quality.height());

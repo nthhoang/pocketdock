@@ -2,12 +2,16 @@ package com.pocketdock;
 
 import javafx.application.Platform;
 import javafx.geometry.Insets;
+import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressIndicator;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
+import javafx.scene.control.TitledPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 import java.util.concurrent.CompletableFuture;
@@ -27,25 +31,24 @@ final class StartupView {
      * Có thể là null (khi đó không hiện nút).
      */
     static void show(Stage stage, Consumer<ConnectionProfile> connected, Runnable localMode) {
-        Label title = AppTheme.label("Kết nối máy chủ", "page-title");
-        Label note = new Label(SystemCheck.isMac()
-                ? "Chạy ./chay-server.sh trên máy Linux (hoặc trên chính Mac này) rồi nhập địa chỉ server hiển thị ở đó."
-                : "Chạy ./chay-server.sh trên Linux rồi nhập địa chỉ server hiển thị ở đó.");
-        note.setWrapText(true);
-        note.getStyleClass().add("muted");
+        boolean localAvailable = SystemCheck.isMac() && localMode != null;
+        Label title = AppTheme.label("Kết nối điện thoại", "page-title");
+        Label note = AppTheme.label("Nhập địa chỉ hiển thị trên máy đang chạy ./chay-server.sh.", "muted");
         TextField address = new TextField(ConnectionProfile.loadAddress(ConnectionProfile.savedFile()));
         address.setPromptText("Ví dụ: 192.168.1.12");
         address.setId("server-address");
         Button connect = new Button("Kết nối");
-        connect.setDefaultButton(true);
+        connect.setDefaultButton(!localAvailable);
         connect.getStyleClass().add("primary");
         connect.setMaxWidth(Double.MAX_VALUE);
         ProgressIndicator progress = new ProgressIndicator();
         progress.setMaxSize(28, 28);
         progress.setVisible(false);
         progress.setManaged(false);
-        Label status = new Label("PocketDock tự lấy cấu hình và địa chỉ cho điện thoại. Lần sau chỉ cần bấm Kết nối.");
+        Label status = new Label();
         status.setWrapText(true);
+        status.visibleProperty().bind(status.textProperty().isNotEmpty());
+        status.managedProperty().bind(status.visibleProperty());
         AtomicBoolean closed = new AtomicBoolean();
         stage.setOnCloseRequest(event -> closed.set(true));
         connect.setOnAction(event -> {
@@ -56,7 +59,7 @@ final class StartupView {
             connect.setDisable(true);
             progress.setVisible(true);
             progress.setManaged(true);
-            status.setText("Đang lấy cấu hình từ máy Linux và chờ HTTPS sẵn sàng. Lần đầu có thể mất 1–2 phút...");
+            status.setText("Đang kết nối máy chủ. Chờ tối đa vài phút để chuẩn bị mã QR…");
             CompletableFuture.supplyAsync(() -> {
                 try { return ConnectionProfile.discover(value, System.getenv(), closed::get); }
                 catch (Exception error) { throw new java.util.concurrent.CompletionException(error); }
@@ -66,7 +69,7 @@ final class StartupView {
                     Throwable cause = error;
                     while (cause.getCause() != null) cause = cause.getCause();
                     status.setText("Không kết nối được: " + (cause.getMessage() == null
-                            ? "kiểm tra IP, server Linux và mạng Wi-Fi." : cause.getMessage()));
+                            ? "kiểm tra địa chỉ máy chủ và mạng Wi-Fi." : cause.getMessage()));
                     address.setDisable(false);
                     connect.setDisable(false);
                     progress.setVisible(false);
@@ -79,23 +82,31 @@ final class StartupView {
                 connected.accept(profile);
             }));
         });
-        VBox root = new VBox(16, AppTheme.label("PocketDock", "brand"), AppTheme.label("BẮT ĐẦU", "eyebrow"), title, note, new Label("Địa chỉ IP máy chủ"), address, connect, progress, status);
-        if (SystemCheck.isMac() && localMode != null) {
-            Label localTitle = AppTheme.label("Hoặc chạy tất cả trên máy Mac này", "section-title");
-            Label localNote = new Label("Không cần máy Linux: PocketDock tự bật máy chủ và đường hầm HTTPS (cloudflared) "
-                    + "ngay trên Mac. Cần Internet; lần đầu tự tải cloudflared.");
-            localNote.setWrapText(true);
-            localNote.getStyleClass().add("muted");
-            Button local = new Button("Chạy trên máy Mac này");
+        VBox brandText = new VBox(2,
+                AppTheme.label("PocketDock", "brand"),
+                AppTheme.label("Biến điện thoại thành màn hình phụ & webcam", "brand-sub"));
+        HBox brandRow = new HBox(12, AppTheme.brandMark(true), brandText);
+        brandRow.setAlignment(Pos.CENTER_LEFT);
+
+        VBox root = new VBox(18, brandRow, title);
+        root.setId("startup-view");
+        root.setMaxWidth(520);
+        Label addressLabel = AppTheme.label("Địa chỉ IP máy chủ", "section-title");
+        addressLabel.setLabelFor(address);
+        VBox serverForm = new VBox(10, note, addressLabel, address, connect);
+        if (localAvailable) {
+            Button local = new Button("Tạo mã QR trên máy Mac này");
             local.setId("local-mode");
             local.setMaxWidth(Double.MAX_VALUE);
+            local.getStyleClass().add("primary");
+            connect.getStyleClass().remove("primary");
+            local.disableProperty().bind(progress.visibleProperty());
             local.setOnAction(event -> {
                 address.setDisable(true);
                 connect.setDisable(true);
-                local.setDisable(true);
                 progress.setVisible(true);
                 progress.setManaged(true);
-                status.setText("Đang bật máy chủ và đường hầm HTTPS trên máy này. Lần đầu có thể mất 1–2 phút...");
+                status.setText("Đang chuẩn bị mã QR. Lần đầu có thể mất 1–2 phút…");
                 CompletableFuture.runAsync(() -> {
                     try { AutoStack.start(); }
                     catch (Exception error) { throw new java.util.concurrent.CompletionException(error); }
@@ -108,7 +119,6 @@ final class StartupView {
                         status.setText("Không tự bật được máy chủ: " + cause.getMessage());
                         address.setDisable(false);
                         connect.setDisable(false);
-                        local.setDisable(false);
                         progress.setVisible(false);
                         progress.setManaged(false);
                         return;
@@ -117,18 +127,36 @@ final class StartupView {
                     localMode.run();
                 }));
             });
-            Button permissions = new Button("Cấp quyền macOS (ghi màn hình, điều khiển chuột)");
+            Button permissions = new Button("Cấp quyền macOS cho màn hình và chuột");
             permissions.setMaxWidth(Double.MAX_VALUE);
+            permissions.getStyleClass().add("subtle");
             permissions.setOnAction(event -> {
                 permissions.setDisable(true);
                 CompletableFuture.supplyAsync(MacChecks::requestPermissions)
                         .whenComplete((text, error) -> Platform.runLater(() -> {
                             permissions.setDisable(false);
-                            status.setText(error != null ? "Không mở được Cài đặt hệ thống: " + error.getMessage() : text);
+                            if (!closed.get() && !progress.isVisible()) {
+                                status.setText(error != null ? "Không mở được Cài đặt hệ thống: " + error.getMessage() : text);
+                            }
                         }));
             });
-            root.getChildren().addAll(localTitle, localNote, local, permissions);
+            TitledPane remote = new TitledPane("Dùng máy chủ khác", serverForm);
+            remote.setExpanded(false);
+            remote.setAnimated(false);
+            local.defaultButtonProperty().bind(remote.expandedProperty().not());
+            connect.defaultButtonProperty().bind(remote.expandedProperty());
+            root.getChildren().addAll(AppTheme.card(
+                    AppTheme.label("Bắt đầu nhanh", "section-title"),
+                    AppTheme.label("Dùng Camera trên điện thoại để quét mã QR. Hai thiết bị nên ở cùng mạng Wi-Fi.", "muted"),
+                    local, permissions), remote);
+        } else {
+            root.getChildren().add(AppTheme.card(serverForm));
         }
+        HBox progressRow = new HBox(10, progress, status);
+        progressRow.setAlignment(Pos.CENTER_LEFT);
+        progressRow.visibleProperty().bind(progress.visibleProperty().or(status.textProperty().isNotEmpty()));
+        progressRow.managedProperty().bind(progressRow.visibleProperty());
+        root.getChildren().add(progressRow);
         if (SystemCheck.isWindows()) {
             Button network = new Button("Cho phép kết nối trong mạng nội bộ");
             network.setOnAction(event -> {
@@ -145,15 +173,19 @@ final class StartupView {
             });
             root.getChildren().add(network);
         }
-        root.setPadding(new Insets(32));
-        status.getStyleClass().add("muted");
+        root.setPadding(new Insets(30));
+        status.getStyleClass().add("notice-banner");
+        status.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(status, javafx.scene.layout.Priority.ALWAYS);
         address.setAccessibleText("Địa chỉ IP máy chủ");
-        ScrollPane pane = new ScrollPane(root);
+        StackPane centered = new StackPane(root);
+        centered.setAlignment(Pos.TOP_CENTER);
+        ScrollPane pane = new ScrollPane(centered);
         pane.setFitToWidth(true);
         stage.setTitle("PocketDock — Kết nối server");
         stage.setMinWidth(480);
-        stage.setMinHeight(500);
-        stage.setScene(AppTheme.apply(new Scene(pane, 540, SystemCheck.isMac() ? 760 : 580)));
+        stage.setMinHeight(460);
+        stage.setScene(AppTheme.apply(new Scene(pane, 540, 520)));
         stage.show();
     }
 }
