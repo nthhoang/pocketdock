@@ -6,7 +6,9 @@ import com.pocketdock.rmi.SessionTicket;
 import java.io.IOException;
 import java.net.http.WebSocket;
 import java.nio.ByteBuffer;
+import java.time.Duration;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -104,35 +106,50 @@ class SignalingClientTest {
         }
     }
 
-    @Test void silentServerIsDetectedByKeepaliveAndPongKeepsConnectionAlive() throws Exception {
-        Handler silent = new Handler();
-        Socket silentSocket = new Socket();
+    @Test void silentServerIsDetectedByKeepalive() {
+        Handler handler = new Handler();
+        Socket socket = new Socket();
+        AtomicLong clock = new AtomicLong();
         try (SessionCommands commands = new SessionCommands(new Control())) {
-            SignalingClient client = new SignalingClient(silent, commands, java.time.Duration.ofSeconds(30),
-                    java.time.Duration.ofMillis(20), java.time.Duration.ofMillis(150));
+            SignalingClient client = new SignalingClient(handler, commands, Duration.ofSeconds(30),
+                    Duration.ofHours(1), Duration.ofSeconds(25), clock::get);
             try {
-                client.onOpen(silentSocket);
-                assertTrue(silent.terminal.await(2, TimeUnit.SECONDS), "Server im lang phai bi coi la chet");
-                assertEquals(1, silent.errors);
-                assertTrue(silentSocket.aborted);
-                assertTrue(silentSocket.sentTexts.stream().anyMatch(t -> t.contains("\"ping\"")));
+                client.onOpen(socket);
+                clock.set(Duration.ofSeconds(8).toNanos());
+                client.checkKeepalive();
+                assertEquals(java.util.List.of("{\"type\":\"ping\"}"), socket.sentTexts);
+                assertFalse(socket.aborted);
+
+                clock.set(Duration.ofSeconds(26).toNanos());
+                client.checkKeepalive();
+                assertEquals(1, handler.errors);
+                assertTrue(socket.aborted);
             } finally { client.close(); }
         }
+    }
 
-        Handler alive = new Handler();
-        Socket aliveSocket = new Socket();
+    @Test void pongRenewsKeepaliveDeadlineWithoutNotifyingUi() {
+        Handler handler = new Handler();
+        Socket socket = new Socket();
+        AtomicLong clock = new AtomicLong();
         try (SessionCommands commands = new SessionCommands(new Control())) {
-            SignalingClient client = new SignalingClient(alive, commands, java.time.Duration.ofSeconds(30),
-                    java.time.Duration.ofMillis(20), java.time.Duration.ofMillis(150));
+            SignalingClient client = new SignalingClient(handler, commands, Duration.ofSeconds(30),
+                    Duration.ofHours(1), Duration.ofSeconds(25), clock::get);
             try {
-                client.onOpen(aliveSocket);
-                for (int i = 0; i < 20; i++) {
-                    Thread.sleep(25);
-                    client.onText(aliveSocket, "{\"type\":\"pong\"}", true);
-                }
-                assertEquals(0, alive.errors);
-                assertFalse(aliveSocket.aborted);
-                assertNull(alive.lastMessage, "pong chi de giu nhip, khong chuyen len giao dien");
+                client.onOpen(socket);
+                clock.set(Duration.ofSeconds(20).toNanos());
+                client.onText(socket, "{\"type\":\"pong\"}", true);
+
+                clock.set(Duration.ofSeconds(32).toNanos());
+                client.checkKeepalive();
+                assertEquals(0, handler.errors);
+                assertFalse(socket.aborted);
+                assertNull(handler.lastMessage);
+
+                clock.set(Duration.ofSeconds(46).toNanos());
+                client.checkKeepalive();
+                assertEquals(1, handler.errors);
+                assertTrue(socket.aborted);
             } finally { client.close(); }
         }
     }

@@ -11,6 +11,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
 
 /** Kết nối WebSocket tới máy chủ, dùng WebSocket có sẵn trong Java. */
 public final class SignalingClient implements WebSocket.Listener {
@@ -33,7 +34,8 @@ public final class SignalingClient implements WebSocket.Listener {
     private static final Duration KEEPALIVE_DEADLINE = Duration.ofSeconds(25);
     private final Duration keepalivePeriod;
     private final Duration keepaliveDeadline;
-    private volatile long lastReceivedNs = System.nanoTime();
+    private final LongSupplier nanoTime;
+    private volatile long lastReceivedNs;
     private java.util.concurrent.ScheduledExecutorService keepalive;
     private CompletableFuture<?> handshakeTimeout;
     private CompletableFuture<Object> sendChain = CompletableFuture.completedFuture(null);
@@ -43,16 +45,17 @@ public final class SignalingClient implements WebSocket.Listener {
     }
 
     SignalingClient(Handler handler, SessionCommands commands, Duration responseTimeout) {
-        this(handler, commands, responseTimeout, KEEPALIVE_PERIOD, KEEPALIVE_DEADLINE);
+        this(handler, commands, responseTimeout, KEEPALIVE_PERIOD, KEEPALIVE_DEADLINE, System::nanoTime);
     }
 
     SignalingClient(Handler handler, SessionCommands commands, Duration responseTimeout,
-                    Duration keepalivePeriod, Duration keepaliveDeadline) {
+                    Duration keepalivePeriod, Duration keepaliveDeadline, LongSupplier nanoTime) {
         this.handler = handler;
         this.commands = commands;
         this.responseTimeout = responseTimeout;
         this.keepalivePeriod = keepalivePeriod;
         this.keepaliveDeadline = keepaliveDeadline;
+        this.nanoTime = nanoTime;
     }
 
     private synchronized void startKeepalive() {
@@ -62,15 +65,18 @@ public final class SignalingClient implements WebSocket.Listener {
             t.setDaemon(true);
             return t;
         });
-        keepalive.scheduleWithFixedDelay(() -> {
-            if (ended.get()) return;
-            long silentNs = System.nanoTime() - lastReceivedNs;
-            if (silentNs > keepaliveDeadline.toNanos()) {
-                fail(new TimeoutException("May chu khong tra loi trong " + keepaliveDeadline.toSeconds() + " giay"));
-                return;
-            }
-            sendText("{\"type\":\"ping\"}");
-        }, keepalivePeriod.toMillis(), keepalivePeriod.toMillis(), TimeUnit.MILLISECONDS);
+        keepalive.scheduleWithFixedDelay(this::checkKeepalive,
+                keepalivePeriod.toMillis(), keepalivePeriod.toMillis(), TimeUnit.MILLISECONDS);
+    }
+
+    void checkKeepalive() {
+        if (ended.get()) return;
+        long silentNs = nanoTime.getAsLong() - lastReceivedNs;
+        if (silentNs > keepaliveDeadline.toNanos()) {
+            fail(new TimeoutException("May chu khong tra loi trong " + keepaliveDeadline.toSeconds() + " giay"));
+            return;
+        }
+        sendText("{\"type\":\"ping\"}");
     }
 
     private synchronized void stopKeepalive() {
@@ -164,7 +170,7 @@ public final class SignalingClient implements WebSocket.Listener {
             webSocket.abort();
             return;
         }
-        lastReceivedNs = System.nanoTime();
+        lastReceivedNs = nanoTime.getAsLong();
         startKeepalive();
         beginHandshake();
         webSocket.request(1);
@@ -173,7 +179,7 @@ public final class SignalingClient implements WebSocket.Listener {
 
     @Override public CompletionStage<?> onText(WebSocket webSocket, CharSequence data, boolean last) {
         if (ended.get()) return null;
-        lastReceivedNs = System.nanoTime();
+        lastReceivedNs = nanoTime.getAsLong();
         if (data.length() > 65536 - partial.length()) {
             fail(new IllegalArgumentException("Tin nhan may chu vuot qua 64 KB"));
             return null;
