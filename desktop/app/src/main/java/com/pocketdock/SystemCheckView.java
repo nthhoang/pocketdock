@@ -30,6 +30,7 @@ public final class SystemCheckView {
     public SystemCheckView(Stage owner, Supplier<SystemCheck.Context> contextSupplier) {
         this.contextSupplier = contextSupplier;
         stage.initOwner(owner);
+        AppTheme.applyIcon(stage);
         stage.setTitle("Kiểm tra hệ thống");
 
         output.setEditable(false);
@@ -64,9 +65,12 @@ public final class SystemCheckView {
         closeButton.getStyleClass().add("subtle");
         closeButton.setOnAction(e -> stage.hide());
 
-        HBox buttons = new HBox(10, runButton, copyButton, exportButton, closeButton);
+        javafx.scene.layout.Region spacer = new javafx.scene.layout.Region();
+        HBox.setHgrow(spacer, Priority.ALWAYS);
+        HBox buttons = new HBox(10, runButton, copyButton, exportButton, spacer, closeButton);
         if (SystemCheck.isMac()) {
             Button permissions = new Button("Cấp quyền macOS");
+            permissions.getStyleClass().add("subtle");
             permissions.setOnAction(e -> {
                 permissions.setDisable(true);
                 Thread t = new Thread(() -> {

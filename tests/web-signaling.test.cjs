@@ -608,6 +608,31 @@ test('relative touchpad requires capability negotiation and isolates absolute ge
   await b.element('touchpad-right-click').emit('click');
   assert.deepEqual(sent.splice(0), [{ t: 'input', action: 'click' }, { t: 'input', action: 'right-click' }]);
 
+  const speed = b.element('touchpad-speed');
+  speed.value = '2.5';
+  await speed.emit('input');
+  assert.equal(b.element('touchpad-speed-value').textContent, '2.5×');
+  await pad.emit('pointerdown', touch(1, 20, 40));
+  await pad.emit('pointermove', touch(1, 40, 48));
+  await pad.emit('pointermove', touch(1, 48, 42));
+  await b.advance(16);
+  await pad.emit('pointerup', touch(1, 48, 42));
+  assert.deepEqual(sent.splice(0), [{ t: 'input', action: 'move', dx: 70, dy: 5 }]);
+
+  await pad.emit('pointerdown', touch(1, 20, 40));
+  await pad.emit('pointermove', touch(1, 100, 40));
+  await b.advance(16);
+  await b.advance(16);
+  await pad.emit('pointerup', touch(1, 100, 40));
+  assert.deepEqual(sent.splice(0), [
+    { t: 'input', action: 'move', dx: 160, dy: 0 },
+    { t: 'input', action: 'move', dx: 40, dy: 0 },
+  ]);
+
+  await pad.emit('pointerdown', touch(1, 20, 40));
+  await pad.emit('pointerup', touch(1, 21, 41));
+  assert.deepEqual(sent.splice(0), [{ t: 'input', action: 'click' }]);
+
   await b.element('screen-mode').emit('click');
   await screen.emit('pointerdown', touch(1, 100, 100));
   await screen.emit('pointerup', touch(1, 100, 100));
@@ -669,11 +694,20 @@ test('the first tap after two-finger scrolling clicks once and leaving the mode 
   assert.equal(b.element('device-panel').hidden, false);
   assert.equal(b.element('touchpad-panel').hidden, true);
   assert.equal(b.element('screen-panel').hidden, true);
+  let draftFocused = false;
+  b.element('keyboard-draft').focus = () => { draftFocused = true; };
   await b.element('keyboard-toggle').emit('click');
   assert.equal(b.element('device-panel').hidden, true);
   assert.equal(b.element('remote-keyboard').hidden, false);
+  assert.equal(draftFocused, false);
+  assert.equal(b.element('keyboard-toggle').attributes['aria-expanded'], 'true');
+  for (const mode of ['screen', 'touchpad', 'presentation', 'devices']) {
+    assert.equal(b.element(mode + '-mode').attributes['aria-pressed'], 'false');
+  }
   await b.element('screen-mode').emit('click');
   assert.equal(b.element('remote-keyboard').hidden, true);
+  assert.equal(b.element('keyboard-toggle').attributes['aria-expanded'], 'false');
+  assert.equal(b.element('screen-mode').attributes['aria-pressed'], 'true');
 });
 
 test('presentation negotiates independently and the timer sends no desktop commands', async () => {
@@ -697,15 +731,17 @@ test('presentation negotiates independently and the timer sends no desktop comma
   assert.equal(b.element('presentation-panel').hidden, true);
 });
 
-test('the dock stays in fullscreen and changing modes returns it to the page', async () => {
+test('the dock hides in fullscreen and returns when closing fullscreen', async () => {
   const { b, receive } = await remoteInputPhone();
   receive({ t: 'input-capabilities', version: 1, presentation: true });
   await b.element('screen-expand').emit('click');
-  assert.equal(b.element('control-dock').parentElement, b.element('screen-viewer'));
+  assert.equal(b.element('control-dock').hidden, true);
+  assert.notEqual(b.element('control-dock').parentElement, b.element('screen-viewer'));
   assert.equal(b.element('screen-expand').attributes['aria-expanded'], 'true');
-  await b.element('presentation-mode').emit('click');
-  assert.equal(b.element('control-dock').parentElement, b.element('media'));
+  await b.element('screen-close').emit('click');
+  assert.equal(b.element('control-dock').hidden, false);
   assert.equal(b.element('screen-expand').attributes['aria-expanded'], 'false');
+  await b.element('presentation-mode').emit('click');
   assert.equal(b.element('presentation-panel').hidden, false);
   const screen = b.element('screen');
   screen.readyState = 2;
@@ -1169,4 +1205,30 @@ test('a pinch that does not move sends no empty scroll messages', async () => {
   await video.emit('pointerup', ev(2, 450, 225));
   await b.advance(300);
   assert.deepEqual(sent.map((m) => m.k), []);
+});
+
+test('dedicated file data channel handles chunked receive without replacing control channel', async () => {
+  const b = browser();
+  b.sockets[0].open();
+  b.sockets[0].message({ type: 'joined', resumeToken: 'r1', resumeWindowSec: 90 });
+  await b.flush();
+  const peer = b.peers[0];
+  const controlSent = [];
+  const fileSent = [];
+  const controlCh = { label: 'control', readyState: 'open', send: (d) => controlSent.push(d) };
+  const fileCh = { label: 'file', readyState: 'open', send: (d) => fileSent.push(d) };
+  peer.ondatachannel({ channel: controlCh });
+  controlCh.onopen();
+  peer.ondatachannel({ channel: fileCh });
+  fileCh.onopen();
+  assert.equal(b.element('file-send').disabled, false);
+
+  fileCh.onmessage({ data: JSON.stringify({ t: 'file-start', id: 'f1', name: 'note.txt', size: 5, sha256: '' }) });
+  fileCh.onmessage({ data: new Uint8Array([104, 101, 108, 108, 111]).buffer });
+  await b.flush();
+  assert.equal(fileSent.length, 1);
+  assert.equal(JSON.parse(fileSent[0]).ok, true);
+  assert.match(b.element('file-status').textContent, /Đã nhận note\.txt/);
+  // Control channel must remain intact.
+  assert.ok(controlSent.some((m) => JSON.parse(m).t === 'hello'));
 });

@@ -62,17 +62,16 @@ public final class SettingsView {
 
         Label info = AppTheme.label("Máy chủ: " + serverUrl
                 + "\nĐịa chỉ cho điện thoại: " + publicUrl
-                + "\nCơ sở dữ liệu: " + (db == null ? "chưa mở được" : db.path()), "muted");
+                + "\nCơ sở dữ liệu: " + (db == null ? "chưa mở được" : db.path()), "info-box");
         info.getStyleClass().add("mono-box");
+        info.setMaxWidth(Double.MAX_VALUE);
 
         VBox radios = new VBox(4, r720, r1080);
-        VBox root = new VBox(16,
-                AppTheme.label("Cài đặt", "page-title"),
-                AppTheme.card(heading, radios, note, saved));
+        VBox root = new VBox(10, AppTheme.card(heading, radios, note, saved));
         if (SystemCheck.isMac()) root.getChildren().add(clickSettings(db, compatibleClicks, onCompatibleClicksChanged));
         root.getChildren().add(AppTheme.card(AppTheme.label("Thông tin kết nối", "section-title"), info));
         root.getStyleClass().add("page");
-        root.setMaxWidth(820);
+        root.setMaxWidth(740);
 
         wrapper.getChildren().add(root);
         wrapper.setAlignment(Pos.TOP_CENTER);

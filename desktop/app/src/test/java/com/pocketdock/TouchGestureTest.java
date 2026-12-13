@@ -20,12 +20,6 @@ class TouchGestureTest {
     private static final TouchGesture.Op PRESS = new TouchGesture.Op(TouchGesture.Kind.PRESS, 0, 0);
     private static final TouchGesture.Op RELEASE = new TouchGesture.Op(TouchGesture.Kind.RELEASE, 0, 0);
 
-    private static List<TouchGesture.Op> all(List<TouchGesture.Op>... parts) {
-        List<TouchGesture.Op> out = new ArrayList<>();
-        for (List<TouchGesture.Op> p : parts) out.addAll(p);
-        return out;
-    }
-
     @Test
     void chamNhanhLaNhapChuotTrai() {
         TouchGesture g = new TouchGesture();
@@ -145,10 +139,8 @@ class TouchGestureTest {
         assertTrue(g.onTouch("up", 2, new Point(100, 80), 70 * MS).isEmpty());
         assertFalse(g.isActive());
         // Cử chỉ mới sau đó vẫn hoạt động
-        assertEquals(List.of(move(5, 5), PRESS, RELEASE), all(
-                List.of(move(5, 5)).subList(0, 0),
-                g.onTouch("down", 3, new Point(5, 5), 100 * MS).subList(0, 0),
-                g.onTouch("up", 3, new Point(5, 5), 150 * MS)));
+        g.onTouch("down", 3, new Point(5, 5), 100 * MS);
+        assertEquals(List.of(move(5, 5), PRESS, RELEASE), g.onTouch("up", 3, new Point(5, 5), 150 * MS));
     }
 
     @Test

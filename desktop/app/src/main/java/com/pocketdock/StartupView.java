@@ -1,16 +1,19 @@
 package com.pocketdock;
 
 import javafx.application.Platform;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ProgressIndicator;
-import javafx.scene.control.ScrollPane;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TitledPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
@@ -32,7 +35,6 @@ final class StartupView {
      */
     static void show(Stage stage, Consumer<ConnectionProfile> connected, Runnable localMode) {
         boolean localAvailable = SystemCheck.isMac() && localMode != null;
-        Label title = AppTheme.label("Kết nối điện thoại", "page-title");
         Label note = AppTheme.label("Nhập địa chỉ hiển thị trên máy đang chạy ./chay-server.sh.", "muted");
         TextField address = new TextField(ConnectionProfile.loadAddress(ConnectionProfile.savedFile()));
         address.setPromptText("Ví dụ: 192.168.1.12");
@@ -88,12 +90,42 @@ final class StartupView {
         HBox brandRow = new HBox(12, AppTheme.brandMark(true), brandText);
         brandRow.setAlignment(Pos.CENTER_LEFT);
 
-        VBox root = new VBox(18, brandRow, title);
+        VBox root = new VBox(12, brandRow);
         root.setId("startup-view");
-        root.setMaxWidth(520);
+        root.setPrefWidth(460);
+        root.setMaxWidth(480);
         Label addressLabel = AppTheme.label("Địa chỉ IP máy chủ", "section-title");
         addressLabel.setLabelFor(address);
-        VBox serverForm = new VBox(10, note, addressLabel, address, connect);
+        BooleanProperty scanning = new SimpleBooleanProperty(false);
+        Button scanLan = new Button("Quét LAN (UDP)");
+        scanLan.setId("scan-lan");
+        scanLan.getStyleClass().add("subtle");
+        scanLan.setGraphic(AppTheme.icon(AppTheme.ICON_RADAR));
+        scanLan.setGraphicTextGap(7);
+        scanLan.setMinWidth(Region.USE_PREF_SIZE);
+        scanLan.disableProperty().bind(progress.visibleProperty().or(scanning));
+        scanLan.setOnAction(event -> {
+            scanning.set(true);
+            status.setText("Đang quét máy chủ PocketDock trong mạng LAN qua UDP…");
+            CompletableFuture.supplyAsync(() -> {
+                try { return LanDiscoveryClient.scan(LanDiscoveryClient.DEFAULT_PORT, 1200); }
+                catch (Exception error) { throw new java.util.concurrent.CompletionException(error); }
+            }).whenComplete((found, error) -> Platform.runLater(() -> {
+                scanning.set(false);
+                if (closed.get() || progress.isVisible()) return;
+                if (error != null) {
+                    status.setText("Không quét được mạng LAN: " + error.getMessage());
+                    return;
+                }
+                if (!found.isEmpty()) address.setText(found.getFirst().addressText());
+                status.setText(LanDiscoveryClient.formatFound(found));
+            }));
+        });
+        HBox.setHgrow(address, Priority.ALWAYS);
+        HBox addressRow = new HBox(8, address, scanLan);
+        addressRow.setAlignment(Pos.CENTER_LEFT);
+        VBox serverForm = new VBox(10, note, addressLabel, addressRow, connect);
+        TitledPane remote = null;
         if (localAvailable) {
             Button local = new Button("Tạo mã QR trên máy Mac này");
             local.setId("local-mode");
@@ -140,7 +172,7 @@ final class StartupView {
                             }
                         }));
             });
-            TitledPane remote = new TitledPane("Dùng máy chủ khác", serverForm);
+            remote = new TitledPane("Dùng máy chủ khác", serverForm);
             remote.setExpanded(false);
             remote.setAnimated(false);
             local.defaultButtonProperty().bind(remote.expandedProperty().not());
@@ -173,19 +205,26 @@ final class StartupView {
             });
             root.getChildren().add(network);
         }
-        root.setPadding(new Insets(30));
+        root.setPadding(new Insets(18, 20, 18, 20));
         status.getStyleClass().add("notice-banner");
         status.setMaxWidth(Double.MAX_VALUE);
         HBox.setHgrow(status, javafx.scene.layout.Priority.ALWAYS);
         address.setAccessibleText("Địa chỉ IP máy chủ");
         StackPane centered = new StackPane(root);
         centered.setAlignment(Pos.TOP_CENTER);
-        ScrollPane pane = new ScrollPane(centered);
-        pane.setFitToWidth(true);
-        stage.setTitle("PocketDock — Kết nối server");
-        stage.setMinWidth(480);
-        stage.setMinHeight(460);
-        stage.setScene(AppTheme.apply(new Scene(pane, 540, 520)));
+        stage.setTitle("PocketDock");
+        stage.setMinWidth(440);
+        stage.setMinHeight(240);
+        Scene scene = AppTheme.apply(new Scene(centered));
+        Runnable fitWindow = () -> Platform.runLater(() -> {
+            if (stage.getScene() == scene && !closed.get()) stage.sizeToScene();
+        });
+        if (remote != null) remote.expandedProperty().addListener((obs, was, now) -> fitWindow.run());
+        progressRow.visibleProperty().addListener((obs, was, now) -> fitWindow.run());
+        status.textProperty().addListener((obs, was, now) -> fitWindow.run());
+        stage.setScene(scene);
+        stage.sizeToScene();
         stage.show();
+        fitWindow.run();
     }
 }

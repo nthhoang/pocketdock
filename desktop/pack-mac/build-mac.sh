@@ -63,6 +63,7 @@ echo "== 5/6 jpackage -> PocketDock.app"
 "$JAVA_HOME/bin/jpackage" --type app-image --name PocketDock \
     --app-version "$VERSION" \
     --vendor "PocketDock - VKU" \
+    --icon "$HERE/PocketDock.icns" \
     --input "$LIB" --main-jar app.jar --main-class com.pocketdock.App \
     --java-options "-Xms32m" --java-options "-Xmx384m" --java-options "-XX:MaxDirectMemorySize=128m" \
     --java-options "-Dfile.encoding=UTF-8" \
@@ -82,13 +83,20 @@ pb "Add :NSMicrophoneUsageDescription string PocketDock cần âm thanh để tr
 pb "Delete :NSCameraUsageDescription"
 pb "Add :NSCameraUsageDescription string PocketDock không dùng camera của máy Mac; camera lấy từ điện thoại."
 pb "Delete :LSMinimumSystemVersion"
-pb "Add :LSMinimumSystemVersion string 12.0"
+pb "Add :LSMinimumSystemVersion string 13.0"
 pb "Delete :NSHighResolutionCapable"
 pb "Add :NSHighResolutionCapable bool true"
 
 chmod +x "$APP/Contents/server/bin/pocketdock-server" "$APP/Contents/audio-helper/pocketdock-audio-helper"
-# Ký ad-hoc lại toàn bộ (Info.plist đã đổi). Máy Mac chip Apple bắt buộc có chữ ký.
-codesign --force --deep --sign - "$APP"
+# Ưu tiên chứng chỉ cục bộ cố định ("PocketDock Dev" hoặc POCKETDOCK_SIGN_IDENTITY) để macOS giữ nguyên quyền TCC qua mỗi lần build lại;
+# nếu chưa có thì ký ad-hoc ("-").
+SIGN_ID="${POCKETDOCK_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_ID" ]] && security find-identity -v -p codesigning 2>/dev/null | grep -q '"PocketDock Dev"'; then
+    SIGN_ID="PocketDock Dev"
+fi
+echo "   ký mã: ${SIGN_ID:-ad-hoc (-)}"
+codesign --force --identifier com.pocketdock.audio-helper --sign "${SIGN_ID:--}" "$APP/Contents/audio-helper/pocketdock-audio-helper"
+codesign --force --deep --sign "${SIGN_ID:--}" "$APP"
 codesign --verify --deep "$APP"
 
 echo "== 6/6 Kiểm tra và tạo DMG"
@@ -105,6 +113,7 @@ cp -R "$APP" "$DMG_DIR/"
 ln -s /Applications "$DMG_DIR/Applications"
 cp "$HERE/HUONG-DAN-MAC.txt" "$DMG_DIR/"
 hdiutil create -quiet -volname PocketDock -srcfolder "$DMG_DIR" -ov -format UDZO "$DIST/PocketDock-macos.dmg"
+rm -rf "$DMG_DIR"
 
 echo
 echo "Xong:"

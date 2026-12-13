@@ -31,6 +31,7 @@ class LanServer(
     @Volatile private var pendingUrl: String? = null
     @Volatile private var readiness: Thread? = null
     @Volatile private var retry: Thread? = null
+    @Volatile private var discovery: LanDiscovery? = null
     private var attempts = 0
 
     fun connectionInfo() = buildJsonObject {
@@ -44,8 +45,18 @@ class LanServer(
         error?.let { put("message", it) }
     }
 
+    fun discoveryInfo() = buildJsonObject {
+        put("app", "PocketDock")
+        put("version", 1)
+        put("name", runCatching { InetAddress.getLocalHost().hostName }.getOrDefault("PocketDock"))
+        put("host", host)
+        put("httpPort", port)
+        put("rmiPort", rmiPorts.registry)
+    }
+
     @Synchronized fun start() {
         if (closing) return
+        startDiscovery()
         println("\nPocketDock server: http://$host:$port")
         println("Tren Windows: mo PocketDock, nhap $host${if (port == 8081) "" else ":$port"} va bam Ket noi.")
         if (publicUrl != null) {
@@ -125,8 +136,23 @@ class LanServer(
         } finally { client.shutdownNow() }
     }
 
+    private fun startDiscovery() {
+        if (discovery != null) return
+        val raw = environment["POCKETDOCK_DISCOVERY_PORT"]?.trim()
+        if (raw.equals("off", ignoreCase = true)) return
+        val udpPort = raw?.toIntOrNull() ?: LanDiscovery.DEFAULT_PORT
+        try {
+            discovery = LanDiscovery(udpPort, ::discoveryInfo)
+            println("UDP LAN discovery dang lang nghe cong ${discovery?.localPort}")
+        } catch (e: Exception) {
+            System.err.println("Khong bat duoc UDP LAN discovery tren cong $udpPort: ${e.message}")
+        }
+    }
+
     @Synchronized override fun close() {
         closing = true
+        discovery?.close()
+        discovery = null
         retry?.interrupt()
         readiness?.interrupt()
         tunnel?.let {

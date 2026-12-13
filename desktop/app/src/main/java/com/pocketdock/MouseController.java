@@ -32,7 +32,7 @@ public final class MouseController implements PointerSink {
     private final Robot robot;
     private final boolean mac = SystemCheck.isMac();
     private NativeInput nativeInput; // sau khi tạo chỉ truy cập trên executor
-    private long nextNativeAttemptNs = System.nanoTime() + NATIVE_RETRY_NS;
+    private long nextNativeAttemptNs = System.nanoTime();
     private final TouchGesture gesture = new TouchGesture();
     private double wheelCarry;
     private double hwheelCarry;

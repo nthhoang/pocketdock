@@ -15,5 +15,9 @@ for arch in $ARCHS; do
 done
 lipo -create "${parts[@]}" -output "$OUT/pocketdock-audio-helper"
 rm -f "${parts[@]}"
-codesign --force --sign - "$OUT/pocketdock-audio-helper" >/dev/null 2>&1 || true
+SIGN_ID="${POCKETDOCK_SIGN_IDENTITY:-}"
+if [[ -z "$SIGN_ID" ]] && security find-identity -v -p codesigning 2>/dev/null | grep -q '"PocketDock Dev"'; then
+    SIGN_ID="PocketDock Dev"
+fi
+codesign --force --identifier com.pocketdock.audio-helper --sign "${SIGN_ID:--}" "$OUT/pocketdock-audio-helper" >/dev/null 2>&1 || true
 "$OUT/pocketdock-audio-helper" --version

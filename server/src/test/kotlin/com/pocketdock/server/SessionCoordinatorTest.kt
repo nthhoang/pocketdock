@@ -60,4 +60,22 @@ class SessionCoordinatorTest {
             assertEquals("WAITING", coordinator.manage(first.sessionId(), first.controlToken(), "status"))
         }
     }
+
+    @Test
+    fun resolveClientKeyOnlyTrustsProxyHeadersFromLoopback() {
+        assertEquals("203.0.113.5", resolveClientKey("127.0.0.1", "203.0.113.5", "198.51.100.1"))
+        assertEquals("198.51.100.1", resolveClientKey("::1", null, "198.51.100.1, 10.0.0.1"))
+        assertEquals("192.168.1.50", resolveClientKey("192.168.1.50", "203.0.113.5", "198.51.100.1"))
+    }
+
+    @Test
+    fun coordinatorEnforcesMaxActiveRooms() = runBlocking {
+        SessionCoordinator(SessionStore(), JsonArray(emptyList()), maxRooms = 2).use { coordinator ->
+            val first = coordinator.createManaged()
+            coordinator.createManaged()
+            assertThrows(IllegalStateException::class.java) { runBlocking { coordinator.createManaged() } }
+            coordinator.manage(first.sessionId(), first.controlToken(), "end")
+            assertNotNull(coordinator.createManaged())
+        }
+    }
 }

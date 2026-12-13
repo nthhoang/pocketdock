@@ -42,7 +42,7 @@ public final class DevicesView {
         devices.getColumns().add(dLast);
         devices.getColumns().add(dCount);
         devices.setPlaceholder(AppTheme.label("Chưa có thiết bị nào", "muted"));
-        devices.setPrefHeight(180);
+        devices.setPrefHeight(135);
         devices.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 
         TableColumn<Database.SessionRow, String> sName = column("Thiết bị", 150, Database.SessionRow::deviceName);
@@ -54,7 +54,7 @@ public final class DevicesView {
         sessions.getColumns().add(sLength);
         sessions.getColumns().add(sReason);
         sessions.setPlaceholder(AppTheme.label("Chưa có phiên nào", "muted"));
-        sessions.setPrefHeight(240);
+        sessions.setPrefHeight(175);
         sessions.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
 
         Button refreshButton = new Button("Làm mới");
@@ -73,16 +73,17 @@ public final class DevicesView {
 
         Label sessionsTitle = AppTheme.label("Các phiên gần đây", "section-title");
         message.setWrapText(true);
-        message.getStyleClass().add("muted");
+        message.getStyleClass().add("pill-badge");
+        Region sessionSpacer = new Region();
+        HBox.setHgrow(sessionSpacer, Priority.ALWAYS);
+        HBox sessionsHeader = new HBox(10, sessionsTitle, sessionSpacer, message);
+        sessionsHeader.setAlignment(Pos.CENTER_LEFT);
 
-        VBox root = new VBox(16,
-                new VBox(4,
-                        AppTheme.label("Thiết bị & lịch sử", "page-title"),
-                        AppTheme.label("Quản lý thiết bị đã ghép nối và xem lại các lần sử dụng.", "muted")),
+        VBox root = new VBox(10,
                 AppTheme.card(devicesHeader, devices),
-                AppTheme.card(sessionsTitle, sessions, message));
+                AppTheme.card(sessionsHeader, sessions));
         root.getStyleClass().add("page");
-        root.setMaxWidth(860);
+        root.setMaxWidth(740);
 
         StackPane centered = new StackPane(root);
         centered.setAlignment(Pos.TOP_CENTER);

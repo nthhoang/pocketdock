@@ -37,7 +37,7 @@ Khung xem webcam trên máy tính áp dụng thông tin xoay của từng khung 
 
 ## Phạm vi
 
-Có làm: máy tính Windows 10/11 và macOS 13 trở lên (Mac chip Apple hoặc Intel); iPhone, iPad (iOS 16.4 trở lên) và điện thoại Android qua trình duyệt; cùng mạng Wi-Fi (đã cấu hình STUN; TURN dự phòng chưa triển khai); mỗi lần một điện thoại; bốn chức năng nêu trên.
+Có làm: máy tính Windows 10/11 và macOS 13 trở lên (Mac chip Apple hoặc Intel); iPhone, iPad (iOS 16.4 trở lên) và điện thoại Android qua trình duyệt; cùng mạng Wi-Fi (đã cấu hình STUN; TURN dự phòng chưa triển khai); mỗi lần một điện thoại; các chức năng nêu trên.
 
 Không làm: màn hình mở rộng thật, trình điều khiển ảo tự viết, Linux (Ubuntu chỉ dùng để lập trình), nhiều thiết bị cùng lúc.
 
@@ -85,7 +85,7 @@ Nhánh `macos` bổ sung macOS mà vẫn giữ nguyên toàn bộ phần Windows
 | Chức năng | Windows | macOS |
 |---|---|---|
 | Chụp màn hình | webrtc-java | webrtc-java (cần quyền **Ghi màn hình**) |
-| Điều khiển chuột bằng chạm | `java.awt.Robot` | `java.awt.Robot` (cần quyền **Trợ năng**) |
+| Điều khiển chuột bằng chạm | `java.awt.Robot` | `pocketdock-audio-helper` (Trợ năng `AXUIElement`, cuộn `CGEvent`; `java.awt.Robot` dự phòng, cần quyền **Trợ năng**) |
 | Âm thanh máy tính → điện thoại | `PocketDock.AudioHelper.exe` (C#, WASAPI) | `pocketdock-audio-helper` (Swift, ScreenCaptureKit), tự bỏ tiếng của chính PocketDock để không vọng lại |
 | Micro điện thoại → ứng dụng họp | VB-Cable (`CABLE Input`) | BlackHole (`BlackHole 2ch`) |
 | Webcam điện thoại → ứng dụng họp | OBS Virtual Camera | OBS Virtual Camera |
@@ -260,6 +260,7 @@ Mặc định `PocketDock.exe` và `Chay-PocketDock.bat` mở màn hình nhập 
 | `POCKETDOCK_AUTO` | `1` giống thêm `--auto`: tự bật máy chủ và đường hầm | tắt |
 | `POCKETDOCK_SERVER_HOME` | Thư mục máy chủ đã build, dùng cho `--auto` | tự tìm |
 | `POCKETDOCK_CLOUDFLARED` | Đường dẫn cloudflared, dùng cho `--auto` | tự tìm hoặc tự tải (Windows, macOS) |
+| `POCKETDOCK_TUNNEL` | Đặt `off` để tắt đường hầm HTTPS và chạy qua HTTP mạng nội bộ | bật |
 
 "Tự chọn theo hệ điều hành" nghĩa là bật trên Windows và macOS, tắt trên hệ điều hành khác. Chất lượng chụp màn hình (720p hoặc 1080p) chọn trong tab Cài đặt của ứng dụng.
 
