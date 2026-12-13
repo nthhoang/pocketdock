@@ -72,20 +72,38 @@ class AutoStackTest {
         assertNull(AutoStack.firstWebDir(List.of(dir.resolve("w1"))));
     }
 
-    /** Chạy đủ luồng với máy chủ giả (python http.server) và cloudflared giả; chỉ chạy trên Linux có python3. */
+    /** Chạy đủ luồng với máy chủ HTTP và cloudflared giả qua launcher POSIX. */
     @Test
     void chayDuLuongVoiMayChuGiaVaCloudflaredGia(@TempDir Path dir) throws Exception {
         Assumptions.assumeFalse(SystemCheck.isWindows());
-        Assumptions.assumeTrue(commandExists("python3"));
 
         Path home = Files.createDirectories(dir.resolve("server-gia"));
         Files.createDirectories(home.resolve("lib"));
         Files.createDirectories(home.resolve("bin"));
+        Files.writeString(home.resolve("FakeServer.java"), """
+                import com.sun.net.httpserver.HttpServer;
+                import java.net.InetSocketAddress;
+
+                class FakeServer {
+                    public static void main(String[] args) throws Exception {
+                        var address = new InetSocketAddress("localhost", Integer.parseInt(args[0]));
+                        var server = HttpServer.create(address, 0);
+                        server.createContext("/health", exchange -> {
+                            try (exchange) {
+                                exchange.sendResponseHeaders(200, -1);
+                            }
+                        });
+                        server.start();
+                    }
+                }
+                """);
         write(home.resolve("bin/pocketdock-server"),
-                "#!/bin/sh\n"
-                + "cd \"$(dirname \"$0\")/..\"\n"
-                + "mkdir -p www && echo ok > www/health\n"
-                + "exec python3 -m http.server \"$PORT\" --directory www\n");
+                """
+                #!/bin/sh
+                set -eu
+                cd "$(dirname "$0")/.."
+                exec "$JAVA_HOME/bin/java" FakeServer.java "$PORT" > fake-server.log 2>&1
+                """);
         Path cloudflared = dir.resolve("cloudflared-gia");
         write(cloudflared,
                 "#!/bin/sh\n"
@@ -107,7 +125,13 @@ class AutoStackTest {
                 "WEB_DIR", web.toString());
         try {
             assertFalse(AutoStack.httpOk("http://localhost:" + port + "/health", 500));
-            AutoStack.start(env);
+            try {
+                AutoStack.start(env);
+            } catch (IOException e) {
+                Path log = home.resolve("fake-server.log");
+                String output = Files.exists(log) ? Files.readString(log) : "(chưa có nhật ký)";
+                throw new IOException(e.getMessage() + "\nMáy chủ giả: " + output, e);
+            }
             assertEquals("https://demo-gia-chay-thu.trycloudflare.com", AutoStack.override("POCKETDOCK_PUBLIC_URL"));
             assertEquals("http://localhost:" + port, AutoStack.override("POCKETDOCK_SERVER"));
             assertTrue(AutoStack.httpOk("http://localhost:" + port + "/health", 2000));
@@ -122,13 +146,5 @@ class AutoStackTest {
     private static void write(Path file, String text) throws IOException {
         Files.writeString(file, text);
         Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));
-    }
-
-    private static boolean commandExists(String name) {
-        try {
-            return new ProcessBuilder("sh", "-c", "command -v " + name).start().waitFor() == 0;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }
