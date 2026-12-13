@@ -72,11 +72,10 @@ class AutoStackTest {
         assertNull(AutoStack.firstWebDir(List.of(dir.resolve("w1"))));
     }
 
-    /** Chạy đủ luồng với máy chủ giả (python http.server) và cloudflared giả; chỉ chạy trên Linux có python3. */
+    /** Chạy đủ luồng với máy chủ giả (jwebserver của JDK 21) và cloudflared giả; chạy trên Linux và macOS. */
     @Test
     void chayDuLuongVoiMayChuGiaVaCloudflaredGia(@TempDir Path dir) throws Exception {
         Assumptions.assumeFalse(SystemCheck.isWindows());
-        Assumptions.assumeTrue(commandExists("python3"));
 
         Path home = Files.createDirectories(dir.resolve("server-gia"));
         Files.createDirectories(home.resolve("lib"));
@@ -85,7 +84,7 @@ class AutoStackTest {
                 "#!/bin/sh\n"
                 + "cd \"$(dirname \"$0\")/..\"\n"
                 + "mkdir -p www && echo ok > www/health\n"
-                + "exec python3 -m http.server \"$PORT\" --directory www\n");
+                + "exec \"$JAVA_HOME/bin/jwebserver\" -b :: -p \"$PORT\" -d \"$(pwd)/www\"\n");
         Path cloudflared = dir.resolve("cloudflared-gia");
         write(cloudflared,
                 "#!/bin/sh\n"
@@ -122,13 +121,5 @@ class AutoStackTest {
     private static void write(Path file, String text) throws IOException {
         Files.writeString(file, text);
         Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rwxr-xr-x"));
-    }
-
-    private static boolean commandExists(String name) {
-        try {
-            return new ProcessBuilder("sh", "-c", "command -v " + name).start().waitFor() == 0;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

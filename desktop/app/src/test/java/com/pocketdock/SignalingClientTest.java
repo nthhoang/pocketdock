@@ -123,11 +123,11 @@ class SignalingClientTest {
         Socket aliveSocket = new Socket();
         try (SessionCommands commands = new SessionCommands(new Control())) {
             SignalingClient client = new SignalingClient(alive, commands, java.time.Duration.ofSeconds(30),
-                    java.time.Duration.ofMillis(20), java.time.Duration.ofMillis(150));
+                    java.time.Duration.ofMillis(50), java.time.Duration.ofMillis(500));
             try {
                 client.onOpen(aliveSocket);
-                for (int i = 0; i < 20; i++) {
-                    Thread.sleep(25);
+                for (int i = 0; i < 10; i++) {
+                    Thread.sleep(75);
                     client.onText(aliveSocket, "{\"type\":\"pong\"}", true);
                 }
                 assertEquals(0, alive.errors);
