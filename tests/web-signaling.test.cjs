@@ -70,6 +70,7 @@ function browser({ secureContext = true } = {}) {
     getTransceivers() { return this.transceivers || []; }
   }
   const context = {
+    ArrayBuffer,
     isSecureContext: secureContext,
     document: events({ body, getElementById: element, visibilityState: 'visible' }),
     window: events({ confirm: () => true }),
