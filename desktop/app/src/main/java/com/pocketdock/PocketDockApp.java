@@ -7,7 +7,6 @@ import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Application;
 import javafx.application.Platform;
-import javafx.geometry.Insets;
 import javafx.geometry.Rectangle2D;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -91,6 +90,8 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private final Button sendFileButton = new Button("Gửi tệp");
     private final Button openFilesButton = new Button("Mở thư mục");
     private final Label fileStatusLabel = new Label("Chờ mở kênh truyền tệp P2P…");
+    private final Button sendClipboardButton = new Button("Gửi clipboard");
+    private final Label clipboardStatusLabel = new Label("Gửi nhanh văn bản đang sao chép trên máy tính sang điện thoại.");
     private boolean systemAudioEnabled = true;
     private VBox pairingCard;
     private VBox connectedCard;
@@ -233,7 +234,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             label.setMaxWidth(Double.MAX_VALUE);
         }
         protocolLabel.getStyleClass().add("muted");
-        telemetryLabel.getStyleClass().add("mono-box");
+        telemetryLabel.getStyleClass().addAll("info-box", "mono-box");
         qrView.setFitWidth(196);
         qrView.setFitHeight(196);
         qrView.setSmooth(false);
@@ -297,7 +298,18 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         HBox fileActions = new HBox(8, sendFileButton, openFilesButton);
         fileActions.setAlignment(Pos.CENTER_RIGHT);
         fileActions.setMinWidth(Region.USE_PREF_SIZE);
+        sendClipboardButton.setId("send-clipboard-button");
+        sendClipboardButton.getStyleClass().add("subtle");
+        sendClipboardButton.setGraphic(AppTheme.icon(AppTheme.ICON_CLIPBOARD));
+        sendClipboardButton.setGraphicTextGap(7);
+        sendClipboardButton.setMinWidth(Region.USE_PREF_SIZE);
+        sendClipboardButton.setTooltip(new Tooltip("Gửi nội dung văn bản trong clipboard máy tính sang điện thoại"));
+        sendClipboardButton.setDisable(true);
+        sendClipboardButton.setOnAction(e -> sendClipboardToPhone());
+        clipboardStatusLabel.setWrapText(true);
+        clipboardStatusLabel.getStyleClass().add("muted");
         disconnectButton.getStyleClass().add("danger");
+        disconnectButton.setMinWidth(Region.USE_PREF_SIZE);
         disconnectButton.setOnAction(e -> disconnectDevice());
         Region disconnectSpacer = new Region();
         HBox.setHgrow(disconnectSpacer, Priority.ALWAYS);
@@ -309,6 +321,8 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                 AppTheme.controlRow("Âm thanh máy tính", systemAudioStatus, systemAudioButton),
                 AppTheme.divider(),
                 AppTheme.controlRow("Truyền tệp P2P (SHA-256)", fileStatusLabel, fileActions),
+                AppTheme.divider(),
+                AppTheme.controlRow("Clipboard máy tính → điện thoại", clipboardStatusLabel, sendClipboardButton),
                 AppTheme.divider(),
                 new VBox(6,
                         AppTheme.label("Webcam & micro điện thoại", "section-title"),
@@ -733,6 +747,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             @Override
             public void onControlReady() {
                 deliverPeerEvent(generation, () -> {
+                    sendClipboardButton.setDisable(false);
                     if (!sessionActive || !minimizeAfterPairing) return;
                     minimizeAfterPairing = false;
                     stage.setIconified(true);
@@ -1032,7 +1047,9 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private void resetMediaUi() {
         systemAudioButton.setDisable(true);
         sendFileButton.setDisable(true);
+        sendClipboardButton.setDisable(true);
         fileStatusLabel.setText("Chờ mở kênh truyền tệp P2P…");
+        clipboardStatusLabel.setText("Gửi nhanh văn bản đang sao chép trên máy tính sang điện thoại.");
         if (previewStage != null) previewStage.hide();
         videoView.clear();
         lastFrames = videoView.framesTotal();
@@ -1304,6 +1321,26 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         systemAudioStatus.setText(systemAudioEnabled
                 ? "Đã bật truyền. Bấm Bật tiếng trên điện thoại để nghe."
                 : "Đã tắt truyền âm thanh. Màn hình, webcam và micro vẫn hoạt động.");
+    }
+
+    private void sendClipboardToPhone() {
+        PeerSession session = peer;
+        if (session == null) return;
+        String text = Clipboard.getSystemClipboard().getString();
+        if (text == null || text.isBlank()) {
+            clipboardStatusLabel.setText("Bộ nhớ tạm máy tính đang trống (hãy sao chép văn bản trước).");
+            return;
+        }
+        String trimmed = text.length() > PeerSession.MAX_CLIPBOARD_CHARS
+                ? text.substring(0, PeerSession.MAX_CLIPBOARD_CHARS) : text;
+        if (!session.sendClipboard(trimmed)) {
+            clipboardStatusLabel.setText("Kênh điều khiển chưa mở để gửi clipboard.");
+            return;
+        }
+        String preview = trimmed.replaceAll("\\s+", " ").trim();
+        if (preview.length() > 48) preview = preview.substring(0, 48) + "…";
+        clipboardStatusLabel.setText("Đã gửi (" + trimmed.length() + " ký tự): “" + preview + "”");
+        EventLog.add("Clipboard -> dien thoai (" + trimmed.length() + " ky tu)");
     }
 
     private void chooseAndSendFile() {

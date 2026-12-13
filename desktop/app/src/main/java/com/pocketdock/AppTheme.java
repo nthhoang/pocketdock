@@ -32,6 +32,9 @@ final class AppTheme {
             "M12 12 m-1.5 0 a1.5 1.5 0 1 0 3 0 a1.5 1.5 0 1 0 -3 0 "
             + "M8.5 8.5 a5 5 0 0 0 0 7 M15.5 8.5 a5 5 0 0 1 0 7 "
             + "M5.7 5.7 a9 9 0 0 0 0 12.6 M18.3 5.7 a9 9 0 0 1 0 12.6";
+    static final String ICON_CLIPBOARD =
+            "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2 "
+            + "M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2z";
     private static Image appIcon;
 
     private AppTheme() {}

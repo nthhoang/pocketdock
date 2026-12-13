@@ -1231,4 +1231,9 @@ test('dedicated file data channel handles chunked receive without replacing cont
   assert.match(b.element('file-status').textContent, /Đã nhận note\.txt/);
   // Control channel must remain intact.
   assert.ok(controlSent.some((m) => JSON.parse(m).t === 'hello'));
+
+  // Desktop -> phone clipboard banner over control channel.
+  controlCh.onmessage({ data: JSON.stringify({ t: 'clipboard', text: 'https://vku.udn.vn' }) });
+  assert.equal(b.element('clipboard-banner').hidden, false);
+  assert.equal(b.element('clipboard-text').textContent, 'https://vku.udn.vn');
 });

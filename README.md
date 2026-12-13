@@ -9,12 +9,14 @@
 Nhiều khi ta có sẵn một chiếc điện thoại hoặc máy tính bảng nhưng không dùng đến. PocketDock cho phép dùng chúng như các thiết bị đi kèm của máy tính Windows hoặc MacBook (macOS):
 
 - **Màn hình phụ cảm ứng:** xem máy tính trên điện thoại. Trên Mac, chạm để kích hoạt nút hoặc liên kết, chạm đúp để mở menu nếu ứng dụng hỗ trợ. Hai thao tác này giữ nguyên vị trí con trỏ. Vuốt hai ngón để cuộn có quán tính. Xem [giao thức cử chỉ](docs/giao-thuc.md#cử-chỉ-cảm-ứng).
-- **Bàn di chuột:** rê hoặc chạm bằng một ngón để điều khiển con trỏ, vuốt hai ngón để cuộn tại vị trí con trỏ. Có nút nhấp trái và nhấp phải.
-- **Bàn phím từ xa:** chọn ô nhập trên máy tính, mở **Bàn phím** trên điện thoại, soạn tiếng Việt rồi bấm **Gửi văn bản**. PocketDock dùng bộ nhớ tạm của máy tính để dán đoạn đã soạn. Có các phím Enter, Esc, Tab, Xóa lùi, Sao chép và Dán. Bàn di chuột và bàn phím xuất hiện khi bản desktop hỗ trợ chúng và phiên ghép nối đã mở.
+- **Bàn di chuột:** rê hoặc chạm bằng một ngón để điều khiển con trỏ (có thanh chỉnh tốc độ chuột từ `0.5×` đến `4.0×`, lưu trên trình duyệt), vuốt hai ngón để cuộn tại vị trí con trỏ. Có nút nhấp trái và nhấp phải.
+- **Bàn phím từ xa & Clipboard 2 chiều:** chọn ô nhập trên máy tính, mở **Bàn phím** trên điện thoại, soạn tiếng Việt rồi bấm **Gửi văn bản**; ở chiều ngược lại, bấm **Gửi clipboard** trên máy tính để đẩy nhanh đoạn văn bản đang sao chép sang điện thoại với nút sao chép 1 chạm. Có các phím Enter, Esc, Tab, Xóa lùi, Sao chép và Dán.
 - **Trình chiếu:** mở bài chiếu trên máy tính rồi chọn **Trình chiếu** ở thanh dưới của điện thoại. PocketDock gửi phím sang cửa sổ đang được chọn để lùi, tiến hoặc thoát bài chiếu. Đồng hồ chạy trên điện thoại.
 - **Loa:** phát âm thanh của máy tính ra điện thoại.
 - **Webcam:** dùng camera của điện thoại làm webcam cho máy tính.
 - **Micro:** dùng micro của điện thoại làm micro cho máy tính.
+- **Truyền tệp P2P (SHA-256):** gửi/nhận tệp 2 chiều (tối đa 50 MB) qua WebRTC DataChannel `"file"` riêng, phân mảnh 16 KB, điều tiết luồng (`bufferedAmount` backpressure) và kiểm chứng toàn vẹn SHA-256.
+- **Tự tìm máy chủ LAN (UDP) & Giám sát mạng thời gian thực (Telemetry):** bấm **Quét LAN (UDP)** để tự tìm máy chủ đang chạy `./chay-server.sh` trong cùng Wi-Fi qua UDP Broadcast (`:48081`), và theo dõi RTT (hiện tại/TB/cao nhất), bitrate, FPS, mất gói, jitter, tuyến ICE cùng ngăn xếp giao thức (Java RMI / WebSocket / WebRTC / UDP) trong **Chi tiết kết nối**.
 
 Máy tính mở ứng dụng và hiện một mã QR. Điện thoại quét mã bằng trình duyệt (Safari hoặc Chrome), người dùng trên máy tính chọn "Cho phép", sau đó hình và tiếng được truyền trực tiếp giữa hai thiết bị bằng WebRTC (mô hình P2P). Máy chủ chỉ giúp hai bên tìm thấy nhau lúc bắt đầu.
 
@@ -123,7 +125,7 @@ Script tự build phần thay đổi, chọn IP LAN, bật server/RMI và đư�
 
 Trên Windows tải artifact **PocketDock-windows** của workflow GitHub Actions mới nhất, giải nén toàn bộ rồi mở `PocketDock.exe` hoặc `Chay-PocketDock.bat`. Bản đóng gói đã có Java, thư viện WebRTC và chương trình phụ âm thanh, không cần cài JDK hoặc build trên Windows.
 
-1. Nhập IP Linux (ví dụ `192.168.1.12`); lần sau ứng dụng nhớ địa chỉ này.
+1. Bấm **Quét LAN (UDP)** để tự tìm máy chủ trong mạng nội bộ, hoặc nhập tay IP máy chủ (ví dụ `192.168.1.12`); lần sau ứng dụng nhớ địa chỉ này.
 2. Lần đầu, bấm **Cho phép kết nối trong mạng nội bộ** và chấp nhận hộp thoại Windows để cấu hình firewall cho ứng dụng trong LAN.
 3. Bấm **Kết nối**. Ứng dụng tự lấy HTTPS và cổng registry từ server, chọn IP callback rồi hiện QR.
 4. Điện thoại quét QR; trên Windows bấm **Cho phép**.
@@ -261,6 +263,7 @@ Mặc định `PocketDock.exe` và `Chay-PocketDock.bat` mở màn hình nhập 
 | `POCKETDOCK_SERVER_HOME` | Thư mục máy chủ đã build, dùng cho `--auto` | tự tìm |
 | `POCKETDOCK_CLOUDFLARED` | Đường dẫn cloudflared, dùng cho `--auto` | tự tìm hoặc tự tải (Windows, macOS) |
 | `POCKETDOCK_TUNNEL` | Đặt `off` để tắt đường hầm HTTPS và chạy qua HTTP mạng nội bộ | bật |
+| `POCKETDOCK_DISCOVERY_PORT` | Cổng UDP lắng nghe gói tìm máy chủ LAN ở chế độ `--lan` (`off` để tắt) | `48081` |
 
 "Tự chọn theo hệ điều hành" nghĩa là bật trên Windows và macOS, tắt trên hệ điều hành khác. Chất lượng chụp màn hình (720p hoặc 1080p) chọn trong tab Cài đặt của ứng dụng.
 

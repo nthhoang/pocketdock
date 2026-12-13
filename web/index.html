@@ -28,6 +28,17 @@
       <p id="control-status" role="status"></p>
       <button id="control-retry" type="button" hidden></button>
     </div>
+    <div id="clipboard-banner" class="clipboard-banner" hidden>
+      <div class="clipboard-body">
+        <strong class="clipboard-title">Clipboard từ máy tính</strong>
+        <p id="clipboard-text" class="clipboard-text"></p>
+        <p id="clipboard-status" class="hint" role="status" hidden></p>
+      </div>
+      <div class="clipboard-actions">
+        <button id="clipboard-copy" class="primary" type="button">Sao chép</button>
+        <button id="clipboard-close" class="ghost" type="button" aria-label="Đóng thông báo clipboard">×</button>
+      </div>
+    </div>
     <section id="presentation-panel" class="panel presenter" aria-labelledby="presentation-title" hidden>
       <div class="presenter-heading">
         <h2 id="presentation-title" class="panel-title">Trình chiếu</h2>

@@ -6,6 +6,16 @@ Máy tính và điện thoại trao đổi tin nhắn dạng JSON với máy ch�
 
 Chế độ `--lan` của server cung cấp `GET /connection-info`: JSON gồm `app=PocketDock`, `version=1`, `transport=rmi`, `status` (`starting`, `ready`, `error`), `publicUrl`, `registryPort`, `servicePort`, và `message` khi lỗi. Không chứa mã ghép nối hoặc quyền quản lý phiên. Desktop chỉ cần IP server để gọi endpoint này, chờ HTTPS sẵn sàng rồi thiết lập RMI/WebSocket như bên dưới. Cách chạy server thông thường không bật endpoint này.
 
+### Tự động phát hiện máy chủ LAN (UDP Broadcast)
+
+Khi chạy `--lan`, máy chủ đồng thời mở bộ lắng nghe UDP (`LanDiscovery`) trên cổng mặc định `48081` (có thể đổi hoặc tắt bằng `POCKETDOCK_DISCOVERY_PORT=off`). Khi người dùng bấm **Quét LAN (UDP)** trong mục *Dùng máy chủ khác*, ứng dụng desktop (`LanDiscoveryClient`) gửi gói UDP broadcast `POCKETDOCK_DISCOVER_V1` tới các địa chỉ broadcast của subnet IPv4 đang hoạt động và `255.255.255.255`. Máy chủ phản hồi unicast JSON cho đúng địa chỉ/cổng nguồn:
+
+```json
+{"app":"PocketDock","version":1,"name":"ten-may-chu","host":"192.168.1.12","httpPort":8081,"rmiPort":1099}
+```
+
+Desktop khử trùng lặp theo `host:httpPort` và tự điền địa chỉ máy chủ. Trình duyệt trên điện thoại không dùng bước này vì bị Web Sandbox giới hạn socket UDP thô.
+
 ## Quản lý phiên (Java RMI)
 
 Giao diện `com.pocketdock.rmi.SessionControl` nằm trong `rmi-api/`, được server đăng ký với tên `PocketDockSessions`. Registry mặc định ở `127.0.0.1:1099`, dịch vụ ở `127.0.0.1:1100`. Đặt `POCKETDOCK_RMI_HOST` trên server để dùng IP LAN; địa chỉ bind có thể ghi đè bằng `POCKETDOCK_RMI_BIND`. Mỗi stub dùng socket factory chứa địa chỉ của chính endpoint, không dùng thuộc tính toàn JVM `java.rmi.server.hostname`. Không chuyển tiếp cổng RMI qua cloudflared.
@@ -94,6 +104,7 @@ Sau khi kết nối trực tiếp, hai bên mở một kênh dữ liệu tên `c
 | `input` | Điện thoại gửi thao tác bàn di chuột hoặc bàn phím trong phiên đã duyệt |
 | `input-result` | Máy tính trả `id` của yêu cầu văn bản và `ok` sau khi giao lệnh dán cho hệ điều hành |
 | `input-status-request` / `input-status` | Điện thoại yêu cầu đọc quyền macOS. Máy tính trả `screen` và `accessibility` với giá trị `granted`, `denied` hoặc `unknown`. |
+| `clipboard` | Máy tính gửi nhanh nội dung văn bản trong bộ nhớ tạm sang điện thoại: `{"t":"clipboard","text":"..."}` (tối đa 4.000 ký tự). |
 
 ### Bàn di chuột và bàn phím
 
@@ -111,7 +122,28 @@ Kênh nhận tối đa 4 KiB mỗi tin. Nhật ký của thao tác nhập liệu
 
 ## Bốn làn hình và tiếng
 
-Máy tính dựng sẵn bốn làn trong đề nghị kết nối, theo thứ tự: hình màn hình (máy tính gửi), tiếng loa (máy tính gửi), hình webcam (điện thoại gửi), tiếng micro (điện thoại gửi), rồi kênh dữ liệu. Nhờ vậy khi điện thoại bật webcam hay micro chỉ cần gắn nguồn vào làn có sẵn, không phải thương lượng lại.
+Máy tính dựng sẵn bốn làn trong đề nghị kết nối, theo thứ tự: hình màn hình (máy tính gửi), tiếng loa (máy tính gửi), hình webcam (điện thoại gửi), tiếng micro (điện thoại gửi), rồi hai kênh dữ liệu `control` và `file`. Nhờ vậy khi điện thoại bật webcam hay micro chỉ cần gắn nguồn vào làn có sẵn, không phải thương lượng lại.
+
+## Kênh truyền tệp P2P (`file`)
+
+Truyền tệp hai chiều giữa máy tính và điện thoại chạy trên WebRTC DataChannel riêng mang nhãn `file` (SCTP có thứ tự, tin cậy) để dữ liệu lớn không gây nghẽn (head-of-line blocking) lên kênh `control`.
+
+- **Khung điều khiển (UTF-8 JSON, `binary=false`):**
+  - `{"t":"file-start","id":"...","name":"...","size":12345,"sha256":"<64-hex>"}`: khai báo tệp mới (tối đa 50 MiB). Trên Web qua HTTP nội bộ không có `crypto.subtle`, trường `sha256` có thể rỗng và bên nhận vẫn tính rồi trả mã băm trong `file-ack`.
+  - `{"t":"file-ack","id":"...","ok":true,"sha256":"<64-hex>"}` hoặc `{"t":"file-ack","id":"...","ok":false,"error":"..."}`: xác nhận đã nhận đủ byte và kiểm chứng SHA-256.
+  - `{"t":"file-cancel","id":"..."}`: hủy phiên truyền đang dở.
+- **Khung dữ liệu (`binary=true`):** cắt tệp thành từng mảnh `16 KiB` (`16384` byte).
+- **Điều tiết luồng (Backpressure):** tạm dừng gửi khi `bufferedAmount > 256 KiB` và tiếp tục khi hạ xuống `≤ 64 KiB` (dùng `onBufferedAmountChange` phía Java và sự kiện `bufferedamountlow` phía trình duyệt).
+- **An toàn lưu tệp phía desktop:** lọc tên tệp chống path-traversal (`FileTransfer.sanitizeName`), ghi ra tệp tạm `.part` trong `~/Downloads/PocketDock/` cùng lúc cập nhật `MessageDigest("SHA-256")`. Chỉ đổi tên sang tệp đích khi khớp mã băm; sai mã băm hoặc lỗi sẽ xóa tệp `.part` ngay.
+
+## Giám sát chất lượng mạng thời gian thực (Telemetry)
+
+Cả hai phía đọc trực tiếp chuẩn W3C WebRTC `getStats()` (desktop mỗi 2 giây qua `NetworkStats`, web mỗi 1 giây qua `pollStats()`) mà không cần thêm kênh hay luồng gửi gói riêng:
+
+- `candidate-pair` + `local-candidate` / `remote-candidate`: tuyến ICE đang hoạt động (`UDP`/`TCP`, `host`/`srflx`/`prflx`/`relay`) và độ trễ `currentRoundTripTime` (tính RTT hiện tại, trung bình và cao nhất).
+- `outbound-rtp` (desktop) / `inbound-rtp` (web): độ phân giải, FPS và băng thông video tính từ độ chênh `bytesSent` / `bytesReceived`.
+- `remote-inbound-rtp` (desktop) / `inbound-rtp` (web): tỉ lệ mất gói (`packetsLost`) và `jitter` (ms).
+- Desktop đồng thời hiển thị ngăn xếp giao thức đang hoạt động trong mục **Chi tiết kết nối** (`Java RMI` + `WebSocket` + `WebRTC` + `UDP LAN`).
 
 ## Cử chỉ cảm ứng
 

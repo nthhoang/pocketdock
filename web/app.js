@@ -77,6 +77,7 @@
   let fileSendState = null;
   let fileRx = null;
   let fileDownloadUrl = null;
+  let desktopClipboardText = '';
   const FILE_CHUNK_SIZE = 16384;
   const FILE_MAX_BYTES = 50 * 1024 * 1024;
   const FILE_HIGH_WATER = 262144;
@@ -926,6 +927,8 @@
         refreshControlNotice();
       } else if (m.t === 'input-result') {
         remoteInput.onResult(m);
+      } else if (m.t === 'clipboard' && typeof m.text === 'string') {
+        showDesktopClipboard(m.text);
       } else {
         log('Máy tính: ' + e.data.slice(0, 80));
       }
@@ -1162,6 +1165,48 @@
     if (e.target) e.target.value = '';
     if (file) sendP2pFile(file);
   });
+
+  // ---------- clipboard máy tính -> điện thoại ----------
+
+  function showDesktopClipboard(text) {
+    desktopClipboardText = text;
+    const banner = $('clipboard-banner');
+    const body = $('clipboard-text');
+    const status = $('clipboard-status');
+    if (body) body.textContent = text;
+    if (status) { status.textContent = ''; status.hidden = true; }
+    if (banner) banner.hidden = false;
+    log('Nhận clipboard từ máy tính (' + text.length + ' ký tự)');
+  }
+
+  function hideDesktopClipboard() {
+    desktopClipboardText = '';
+    const banner = $('clipboard-banner');
+    if (banner) banner.hidden = true;
+  }
+
+  $('clipboard-copy').addEventListener('click', async () => {
+    if (!desktopClipboardText) return;
+    const status = $('clipboard-status');
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(desktopClipboardText);
+      } else if (document.createElement && document.body?.appendChild && document.execCommand) {
+        const ta = document.createElement('textarea');
+        ta.value = desktopClipboardText;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+      } else {
+        throw new Error('no-clipboard');
+      }
+      if (status) { status.textContent = 'Đã sao chép vào bộ nhớ tạm điện thoại.'; status.hidden = false; }
+    } catch (e) {
+      if (status) { status.textContent = 'Chạm giữ đoạn chữ trên để sao chép thủ công.'; status.hidden = false; }
+    }
+  });
+  $('clipboard-close').addEventListener('click', hideDesktopClipboard);
 
   async function onOffer(m, socket) {
     const peer = pc;
@@ -1594,6 +1639,7 @@
     peer?.close();
     control = null;
     resetFileTransfer();
+    hideDesktopClipboard();
     remoteSet = false;
     pendingIce = [];
     lanes.video = null;
