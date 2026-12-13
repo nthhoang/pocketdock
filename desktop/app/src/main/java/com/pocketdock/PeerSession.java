@@ -662,6 +662,18 @@ public final class PeerSession implements PeerConnectionObserver {
         });
     }
 
+    static final int MAX_CLIPBOARD_CHARS = 4000;
+
+    public boolean sendClipboard(String text) {
+        if (!controlOpen() || text == null || text.isEmpty()) return false;
+        String body = text.length() > MAX_CLIPBOARD_CHARS ? text.substring(0, MAX_CLIPBOARD_CHARS) : text;
+        JsonObject msg = new JsonObject();
+        msg.addProperty("t", "clipboard");
+        msg.addProperty("text", body);
+        sendControl(msg);
+        return true;
+    }
+
     public void sendControl(JsonObject message) {
         RTCDataChannel channel = control;
         if (channel == null || channel.getState() != RTCDataChannelState.OPEN) return;
