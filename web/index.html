@@ -3,10 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#0a7a6d" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0a1214" media="(prefers-color-scheme: dark)">
+<meta name="color-scheme" content="light">
+<meta name="theme-color" content="#f5f6f8">
 <title>PocketDock · Điều khiển thiết bị</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
 </head>
 <body data-state="connecting">
@@ -28,7 +30,7 @@
     </div>
     <section id="presentation-panel" class="panel presenter" aria-labelledby="presentation-title" hidden>
       <div class="presenter-heading">
-        <h2 id="presentation-title">Trình chiếu</h2>
+        <h2 id="presentation-title" class="panel-title">Trình chiếu</h2>
         <output id="presentation-time" aria-label="Thời gian trình chiếu" aria-live="off">00:00</output>
       </div>
       <p class="hint">Mở bài chiếu và chọn cửa sổ trình chiếu trên máy tính.</p>
@@ -36,14 +38,14 @@
         <button id="slide-previous" type="button">‹&nbsp; Slide trước</button>
         <button id="slide-next" class="primary" type="button">Slide sau &nbsp;›</button>
       </div>
-      <div class="remote-buttons">
+      <div class="remote-buttons presenter-secondary">
         <button id="presentation-timer" type="button" aria-pressed="false">Bắt đầu tính giờ</button>
         <button id="presentation-exit" class="danger" type="button">Thoát trình chiếu</button>
       </div>
       <p id="presentation-status" class="hint" role="status"></p>
     </section>
     <section id="screen-panel" class="panel screen-panel" aria-labelledby="screen-title">
-      <h2 id="screen-title" class="eyebrow">Màn hình máy tính</h2>
+      <h2 id="screen-title" class="panel-title">Màn hình máy tính</h2>
       <div id="screen-viewer" aria-label="Màn hình máy tính">
         <div id="screen-stage">
           <video id="screen" playsinline autoplay muted aria-label="Hình ảnh từ máy tính"></video>
@@ -60,17 +62,22 @@
         <div id="touchpad" aria-label="Vùng điều khiển con trỏ" aria-describedby="touchpad-hint">
           <p id="touchpad-hint">Rê hoặc chạm bằng một ngón.<br>Vuốt hai ngón để cuộn.</p>
         </div>
-        <div class="remote-buttons">
+        <div class="remote-buttons touchpad-buttons">
           <button id="touchpad-click" type="button">Nhấp trái</button>
           <button id="touchpad-right-click" type="button">Nhấp phải</button>
+        </div>
+        <div class="touchpad-speed">
+          <label for="touchpad-speed">Tốc độ chuột</label>
+          <input id="touchpad-speed" type="range" min="0.5" max="4" step="0.25" value="1">
+          <output id="touchpad-speed-value" for="touchpad-speed">1.0×</output>
         </div>
       </div>
       <div id="remote-keyboard" class="remote-panel" hidden>
         <label for="keyboard-draft">Văn bản gửi tới máy tính</label>
-        <textarea id="keyboard-draft" rows="3" maxlength="512" autocomplete="off" aria-describedby="keyboard-hint"></textarea>
+        <textarea id="keyboard-draft" rows="3" maxlength="512" autocomplete="off" placeholder="Nhập văn bản tiếng Việt cần gửi…" aria-describedby="keyboard-hint"></textarea>
         <p id="keyboard-hint" class="hint">Chọn ô nhập trên máy tính trước. Văn bản gửi sẽ thay nội dung bộ nhớ tạm của máy tính.</p>
         <button id="keyboard-send" class="primary" type="button" disabled>Gửi văn bản</button>
-        <div class="remote-buttons" role="group" aria-label="Phím trên máy tính">
+        <div class="remote-buttons keycap-grid" role="group" aria-label="Phím trên máy tính">
           <button id="key-enter" type="button">Enter</button>
           <button id="key-escape" type="button">Esc</button>
           <button id="key-tab" type="button">Tab</button>
@@ -80,12 +87,12 @@
         </div>
         <p id="keyboard-status" class="hint" role="status"></p>
       </div>
-      <p id="sound-status" class="hint" role="status">Âm thanh đang tắt trên điện thoại.</p>
+      <p id="sound-status" class="hint sound-note" role="status">Âm thanh đang tắt trên điện thoại.</p>
     </section>
 
     <div id="device-panel" class="session-controls" hidden>
       <section class="panel" aria-labelledby="phone-title">
-        <h2 id="phone-title" class="eyebrow">Webcam và micro</h2>
+        <h2 id="phone-title" class="panel-title">Webcam và micro</h2>
         <p id="media-https-status" class="hint control-notice" role="status" hidden>Camera và micro cần HTTPS. Mở phiên HTTPS trên máy tính, rồi quét mã QR mới.</p>
         <div class="control-row">
           <span class="tile" aria-hidden="true"><i class="ico ico-cam"></i></span>
@@ -120,8 +127,19 @@
         </details>
       </section>
 
+      <section class="panel" aria-labelledby="file-title">
+        <h2 id="file-title" class="panel-title">Truyền tệp P2P (SHA-256)</h2>
+        <input id="file-input" type="file" hidden>
+        <div class="row file-actions">
+          <button id="file-send" type="button" disabled>Gửi tệp sang máy tính</button>
+          <a id="file-download" class="button primary" hidden download>Tải tệp đã nhận</a>
+        </div>
+        <progress id="file-progress" max="100" value="0" hidden></progress>
+        <p id="file-status" class="hint" role="status">Chờ mở kênh truyền tệp P2P…</p>
+      </section>
+
       <section class="panel" aria-labelledby="session-title">
-        <h2 id="session-title" class="eyebrow">Tùy chọn phiên</h2>
+        <h2 id="session-title" class="panel-title">Tùy chọn phiên</h2>
         <div class="control-row">
           <span class="tile" aria-hidden="true"><i class="ico ico-sun"></i></span>
           <div class="control-text">
@@ -137,8 +155,10 @@
             <li id="line-channel">Kênh điều khiển: chưa mở</li>
             <li id="line-route">Đường truyền: chưa rõ</li>
             <li id="line-video">Hình ảnh nhận: chưa nhận</li>
+            <li id="line-bitrate">Băng thông video: chưa đo</li>
+            <li id="line-loss">Mất gói / Jitter: chưa đo</li>
             <li id="line-audio">Âm thanh nhận: chưa nhận</li>
-            <li id="line-rtt">Độ trễ ping: chưa đo</li>
+            <li id="line-rtt">Độ trễ (RTT): chưa đo</li>
             <li id="line-cam">Webcam: tắt</li>
             <li id="line-mic">Micro: tắt</li>
             <li id="line-wake">Giữ màn hình sáng: chưa bật</li>
@@ -150,13 +170,13 @@
     </div>
     <nav id="control-dock" aria-label="Điều khiển PocketDock">
       <div class="dock-items">
-        <button id="screen-mode" type="button" aria-pressed="true" aria-controls="screen-panel">Màn hình</button>
+        <button id="screen-mode" type="button" aria-pressed="true" aria-controls="screen-panel"><span class="dock-ico ico-screen" aria-hidden="true"></span><span class="dock-label">Màn hình</span></button>
         <div id="remote-modes" hidden>
-          <button id="touchpad-mode" type="button" aria-pressed="false" aria-controls="touchpad-panel">Bàn di chuột</button>
-          <button id="keyboard-toggle" type="button" aria-expanded="false" aria-controls="remote-keyboard">Bàn phím</button>
-          <button id="presentation-mode" type="button" aria-pressed="false" aria-controls="presentation-panel" hidden>Trình chiếu</button>
+          <button id="touchpad-mode" type="button" aria-pressed="false" aria-controls="touchpad-panel" aria-label="Bàn di chuột"><span class="dock-ico ico-touchpad" aria-hidden="true"></span><span class="dock-label">Di chuột</span></button>
+          <button id="keyboard-toggle" type="button" aria-expanded="false" aria-controls="remote-keyboard"><span class="dock-ico ico-keyboard" aria-hidden="true"></span><span class="dock-label">Bàn phím</span></button>
+          <button id="presentation-mode" type="button" aria-pressed="false" aria-controls="presentation-panel" hidden><span class="dock-ico ico-slides" aria-hidden="true"></span><span class="dock-label">Trình chiếu</span></button>
         </div>
-        <button id="devices-mode" type="button" aria-pressed="false" aria-controls="device-panel">Thiết bị</button>
+        <button id="devices-mode" type="button" aria-pressed="false" aria-controls="device-panel"><span class="dock-ico ico-devices" aria-hidden="true"></span><span class="dock-label">Thiết bị</span></button>
       </div>
     </nav>
   </section>

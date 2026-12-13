@@ -23,8 +23,11 @@ if [[ ! -x "$HELPER" || "$HELPER_DIR/main.swift" -nt "$HELPER" || "$HELPER_DIR/b
     echo 'Đang build chương trình phụ âm thanh (Swift)...'
     POCKETDOCK_HELPER_ARCHS="$(uname -m)" "$HELPER_DIR/build.sh"
 fi
-echo 'Đang chuẩn bị máy chủ...'
-(cd "$ROOT/server" && ./gradlew --console=plain -q installDist)
+SERVER_BIN="$ROOT/server/build/install/pocketdock-server/bin/pocketdock-server"
+if [[ ! -x "$SERVER_BIN" ]] || [[ -n "$(find "$ROOT/server/src" "$ROOT/server/build.gradle.kts" "$ROOT/rmi-api/src" -newer "$SERVER_BIN" -print -quit 2>/dev/null)" ]]; then
+    echo 'Đang chuẩn bị máy chủ...'
+    (cd "$ROOT/server" && ./gradlew --console=plain -q installDist)
+fi
 
 cd "$ROOT/desktop"
 if [[ "${1:-}" == "--launcher" ]]; then

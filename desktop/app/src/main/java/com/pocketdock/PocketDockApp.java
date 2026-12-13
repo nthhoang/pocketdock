@@ -21,12 +21,13 @@ import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
-import javafx.scene.control.Tab;
-import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
 import javafx.scene.control.ToggleButton;
+import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.TitledPane;
+import javafx.scene.control.Tooltip;
 import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
 import javafx.scene.image.ImageView;
@@ -34,6 +35,7 @@ import javafx.scene.layout.BorderPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.stage.FileChooser;
 import javafx.stage.Screen;
 import javafx.stage.Stage;
 import javafx.util.Duration;
@@ -69,6 +71,8 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private final Label lanNoticeLabel = new Label();
     private final Label peerLabel = new Label();
     private final Label channelLabel = new Label();
+    private final Label protocolLabel = new Label();
+    private final Label telemetryLabel = new Label();
     private final Label mediaLabel = new Label();
     private final Label signalLabel = new Label();
     private final Label messagesLabel = new Label();
@@ -84,6 +88,9 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private final Button checkButton = new Button("Kiểm tra hệ thống");
     private final ToggleButton systemAudioButton = new ToggleButton();
     private final Label systemAudioStatus = new Label();
+    private final Button sendFileButton = new Button("Gửi tệp");
+    private final Button openFilesButton = new Button("Mở thư mục");
+    private final Label fileStatusLabel = new Label("Chờ mở kênh truyền tệp P2P…");
     private boolean systemAudioEnabled = true;
     private VBox pairingCard;
     private VBox connectedCard;
@@ -151,12 +158,14 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private Timeline ticker;
     private volatile long lastSignalNs;
     private boolean inGap;
+    private long gapStartNs;
     private int gapCount;
     private double longestGapSec;
 
     @Override
     public void start(Stage primaryStage) {
         this.stage = primaryStage;
+        AppTheme.applyIcon(primaryStage);
         boolean launcherCheck = getParameters().getRaw().contains("--launcher-check");
         if (!launcherCheck && (AutoStack.override("POCKETDOCK_SERVER") != null || System.getenv("POCKETDOCK_SERVER") != null)) {
             sessionCommands = new SessionCommands();
@@ -201,21 +210,16 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             setShown(retryButton, true);
         }));
 
-        VBox brandText = new VBox(1,
-                AppTheme.label("PocketDock", "brand"),
-                AppTheme.label("Màn hình phụ & điều khiển cảm ứng", "brand-sub"));
-        HBox brandGroup = new HBox(12, AppTheme.brandMark(false), brandText);
+        HBox brandGroup = new HBox(10, AppTheme.brandMark(false), AppTheme.label("PocketDock", "brand"));
         brandGroup.setAlignment(Pos.CENTER_LEFT);
-        HBox.setHgrow(brandGroup, Priority.ALWAYS);
         checkButton.getStyleClass().add("subtle");
         checkButton.setOnAction(e -> showSystemCheck());
-        HBox header = new HBox(20, brandGroup, checkButton);
-        header.setAlignment(Pos.CENTER_LEFT);
-        header.getStyleClass().add("app-header");
 
         statusLabel.setWrapText(true);
         statusLabel.getStyleClass().add("status");
-        statusBar = AppTheme.statusBar(statusLabel);
+        retryButton.getStyleClass().add("primary");
+        retryButton.setOnAction(e -> connect());
+        statusBar = AppTheme.statusBar(statusLabel, retryButton);
         lanNoticeLabel.setWrapText(true);
         lanNoticeLabel.setMaxWidth(Double.MAX_VALUE);
         lanNoticeLabel.getStyleClass().add("notice-banner");
@@ -224,12 +228,14 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         countdownLabel.getStyleClass().add("pill-badge");
         linkHint.getStyleClass().add("muted");
         linkHint.setWrapText(true);
-        for (Label label : new Label[]{peerLabel, channelLabel, mediaLabel, signalLabel, messagesLabel, touchLabel}) {
+        for (Label label : new Label[]{peerLabel, channelLabel, protocolLabel, telemetryLabel, mediaLabel, signalLabel, messagesLabel, touchLabel}) {
             label.setWrapText(true);
             label.setMaxWidth(Double.MAX_VALUE);
         }
-        qrView.setFitWidth(224);
-        qrView.setFitHeight(224);
+        protocolLabel.getStyleClass().add("muted");
+        telemetryLabel.getStyleClass().add("mono-box");
+        qrView.setFitWidth(196);
+        qrView.setFitHeight(196);
         qrView.setSmooth(false);
         qrView.setAccessibleText("Mã QR để ghép nối điện thoại");
         linkField.setEditable(false);
@@ -250,11 +256,16 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         HBox.setHgrow(linkField, Priority.ALWAYS);
         StackPane qrFrame = new StackPane(qrView);
         qrFrame.getStyleClass().add("qr-frame");
-        VBox instructions = new VBox(12,
-                AppTheme.label("Quét mã bằng Camera trên điện thoại", "section-title"),
-                AppTheme.label("1. Đảm bảo điện thoại và máy Mac ở cùng mạng Wi-Fi.\n2. Mở Camera, quét mã QR và mở liên kết hiện ra.\n3. Bấm Cho phép khi hộp thoại xác nhận xuất hiện tại đây.", "muted"),
-                countdownLabel);
-        HBox pairing = new HBox(24, qrFrame, instructions);
+        Region qrSpacer = new Region();
+        HBox.setHgrow(qrSpacer, Priority.ALWAYS);
+        HBox pairingHead = new HBox(12, AppTheme.label("Quét mã bằng Camera trên điện thoại", "section-title"), qrSpacer, countdownLabel);
+        pairingHead.setAlignment(Pos.CENTER_LEFT);
+        VBox instructions = new VBox(9,
+                pairingHead,
+                AppTheme.stepRow(1, "Đảm bảo điện thoại và máy tính ở cùng mạng Wi-Fi."),
+                AppTheme.stepRow(2, "Mở Camera, quét mã QR và mở liên kết hiện ra."),
+                AppTheme.stepRow(3, "Bấm Cho phép khi hộp thoại xác nhận xuất hiện tại đây."));
+        HBox pairing = new HBox(18, qrFrame, instructions);
         pairing.setAlignment(Pos.CENTER_LEFT);
         HBox.setHgrow(instructions, Priority.ALWAYS);
         pairingCard = AppTheme.card(pairing, AppTheme.divider(), linkHint, linkRow);
@@ -262,64 +273,112 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         pairingCard.setMaxWidth(Double.MAX_VALUE);
 
         systemAudioButton.setId("system-audio-toggle");
-        systemAudioButton.setMaxWidth(Double.MAX_VALUE);
         systemAudioButton.setSelected(systemAudioEnabled);
         updateSystemAudioUi();
         systemAudioButton.setOnAction(e -> changeSystemAudio());
         systemAudioStatus.setWrapText(true);
         systemAudioStatus.getStyleClass().add("muted");
+        sendFileButton.setId("send-file-button");
+        sendFileButton.getStyleClass().add("subtle");
+        sendFileButton.setGraphic(AppTheme.icon(AppTheme.ICON_UPLOAD));
+        sendFileButton.setGraphicTextGap(7);
+        sendFileButton.setMinWidth(Region.USE_PREF_SIZE);
+        sendFileButton.setTooltip(new Tooltip("Chọn tệp trên máy tính gửi sang điện thoại (tối đa 50 MB)"));
+        sendFileButton.setDisable(true);
+        sendFileButton.setOnAction(e -> chooseAndSendFile());
+        openFilesButton.getStyleClass().add("subtle");
+        openFilesButton.setGraphic(AppTheme.icon(AppTheme.ICON_FOLDER));
+        openFilesButton.setGraphicTextGap(7);
+        openFilesButton.setMinWidth(Region.USE_PREF_SIZE);
+        openFilesButton.setTooltip(new Tooltip("Mở thư mục nhận tệp: ~/Downloads/PocketDock"));
+        openFilesButton.setOnAction(e -> openFilesFolder());
+        fileStatusLabel.setWrapText(true);
+        fileStatusLabel.getStyleClass().add("muted");
+        HBox fileActions = new HBox(8, sendFileButton, openFilesButton);
+        fileActions.setAlignment(Pos.CENTER_RIGHT);
+        fileActions.setMinWidth(Region.USE_PREF_SIZE);
         disconnectButton.getStyleClass().add("danger");
         disconnectButton.setOnAction(e -> disconnectDevice());
+        Region disconnectSpacer = new Region();
+        HBox.setHgrow(disconnectSpacer, Priority.ALWAYS);
+        HBox disconnectRow = new HBox(12,
+                AppTheme.label("Ngắt kết nối sẽ dừng chia sẻ ngay và tạo mã QR mới.", "muted"),
+                disconnectSpacer, disconnectButton);
+        disconnectRow.setAlignment(Pos.CENTER_LEFT);
         connectedCard = AppTheme.card(
-                AppTheme.label("Âm thanh máy tính", "section-title"),
-                systemAudioButton, systemAudioStatus,
+                AppTheme.controlRow("Âm thanh máy tính", systemAudioStatus, systemAudioButton),
                 AppTheme.divider(),
-                AppTheme.label("Webcam & micro điện thoại", "section-title"),
-                mediaLabel,
-                AppTheme.label("Bật webcam hoặc micro tại trang điều khiển trên điện thoại.", "muted"),
+                AppTheme.controlRow("Truyền tệp P2P (SHA-256)", fileStatusLabel, fileActions),
                 AppTheme.divider(),
-                disconnectButton);
+                new VBox(6,
+                        AppTheme.label("Webcam & micro điện thoại", "section-title"),
+                        mediaLabel,
+                        AppTheme.label("Bật webcam hoặc micro tại tab Thiết bị trên điện thoại.", "muted")),
+                AppTheme.divider(),
+                disconnectRow);
         connectedCard.setMinWidth(0);
         connectedCard.setMaxWidth(Double.MAX_VALUE);
-        VBox diagnostics = new VBox(10, peerLabel, channelLabel, signalLabel, messagesLabel, touchLabel);
+        VBox diagnostics = new VBox(8, protocolLabel, telemetryLabel, peerLabel, channelLabel, signalLabel, messagesLabel, touchLabel);
         connectionDetails = new TitledPane("Chi tiết kết nối", diagnostics);
         connectionDetails.setExpanded(false);
-        VBox controls = new VBox(16, pairingCard, connectedCard, connectionDetails);
+        VBox controls = new VBox(10, pairingCard, connectedCard, connectionDetails);
         controls.setMinWidth(0);
         HBox.setHgrow(controls, Priority.ALWAYS);
 
-        retryButton.getStyleClass().add("primary");
-        retryButton.setOnAction(e -> connect());
-        VBox root = new VBox(16,
-                AppTheme.label("Kết nối điện thoại", "page-title"),
-                statusBar,
-                lanNoticeLabel,
-                retryButton,
-                controls);
+        VBox root = new VBox(10, statusBar, lanNoticeLabel, controls);
         root.getStyleClass().add("page");
-        root.setMaxWidth(840);
+        root.setMaxWidth(740);
         StackPane centered = new StackPane(root);
         centered.setAlignment(Pos.TOP_CENTER);
         ScrollPane connectPane = new ScrollPane(centered);
         connectPane.setFitToWidth(true);
-        Tab connectTab = new Tab("Kết nối", connectPane);
+
         devicesView = new DevicesView(() -> db, name -> sessionActive && name.equals(currentDevice));
-        Tab devicesTab = new Tab("Thiết bị & lịch sử", devicesView.node());
+        Node devicesPane = devicesView.node();
         ScrollPane settingsPane = new ScrollPane(
                 new SettingsView(db, SERVER, PUBLIC_URL, compatibleClicks, this::setCompatibleClicks).node());
         settingsPane.setFitToWidth(true);
-        Tab settingsTab = new Tab("Cài đặt", settingsPane);
-        for (Tab tab : new Tab[]{connectTab, devicesTab, settingsTab}) tab.setClosable(false);
-        TabPane tabs = new TabPane(connectTab, devicesTab, settingsTab);
-        tabs.getSelectionModel().selectedItemProperty().addListener((observable, oldTab, newTab) -> {
-            if (newTab == devicesTab) devicesView.refresh();
+
+        StackPane contentStack = new StackPane(connectPane, devicesPane, settingsPane);
+        ToggleGroup navGroup = new ToggleGroup();
+        ToggleButton navConnect = navButton("Kết nối", navGroup);
+        ToggleButton navDevices = navButton("Thiết bị", navGroup);
+        ToggleButton navSettings = navButton("Cài đặt", navGroup);
+        navConnect.setSelected(true);
+        Runnable syncNav = () -> {
+            ToggleButton selected = (ToggleButton) navGroup.getSelectedToggle();
+            setShown(connectPane, selected == navConnect);
+            setShown(devicesPane, selected == navDevices);
+            setShown(settingsPane, selected == navSettings);
+            if (selected == navDevices) devicesView.refresh();
+        };
+        navGroup.selectedToggleProperty().addListener((obs, oldVal, newVal) -> {
+            if (newVal == null) {
+                oldVal.setSelected(true);
+                return;
+            }
+            syncNav.run();
         });
-        BorderPane shell = new BorderPane(tabs);
+        syncNav.run();
+        HBox navSegment = new HBox(navConnect, navDevices, navSettings);
+        navSegment.getStyleClass().add("nav-segment");
+        navSegment.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
+
+        BorderPane header = new BorderPane();
+        header.setLeft(brandGroup);
+        header.setCenter(navSegment);
+        header.setRight(checkButton);
+        BorderPane.setAlignment(brandGroup, Pos.CENTER_LEFT);
+        BorderPane.setAlignment(navSegment, Pos.CENTER);
+        BorderPane.setAlignment(checkButton, Pos.CENTER_RIGHT);
+        header.getStyleClass().add("app-header");
+
+        BorderPane shell = new BorderPane(contentStack);
         shell.setTop(header);
         stage.setTitle("PocketDock");
-        stage.setMinWidth(780);
-        stage.setMinHeight(640);
-        stage.setScene(AppTheme.apply(new Scene(shell, 900, 800)));
+        stage.setMinWidth(680);
+        stage.setMinHeight(500);
+        stage.setScene(AppTheme.apply(new Scene(shell, 780, 560)));
         stage.show();
 
         ticker = new Timeline(new KeyFrame(Duration.seconds(1), e -> tick()));
@@ -625,6 +684,8 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
     private void startPeer() {
         teardownPeer();
         peerStateCode = "NEW";
+        protocolLabel.setText(sessionCommands != null ? sessionCommands.protocolSummary() : "");
+        telemetryLabel.setText("Đang đo thông số mạng (RTT, bitrate, mất gói, tuyến ICE)…");
         peerLabel.setText("Kết nối trực tiếp: đang khởi tạo...");
         channelLabel.setText("Kênh điều khiển: chưa mở");
         webcamState = "Webcam điện thoại: tắt";
@@ -637,6 +698,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         recentMessages.clear();
         lastSignalNs = 0;
         inGap = false;
+        gapStartNs = 0;
         gapCount = 0;
         longestGapSec = 0;
         muteButton.setSelected(false);
@@ -729,6 +791,26 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             @Override
             public void onRemoteMedia(String kind, boolean on, String detail) {
                 deliverPeerEvent(generation, () -> handleRemoteMedia(kind, on, detail));
+            }
+
+            @Override
+            public void onFileChannelState(boolean open) {
+                deliverPeerEvent(generation, () -> sendFileButton.setDisable(!open));
+            }
+
+            @Override
+            public void onFileStatus(String text) {
+                deliverPeerEvent(generation, () -> fileStatusLabel.setText(text));
+            }
+
+            @Override
+            public void onFileReceived(Path savedFile, String summary) {
+                deliverPeerEvent(generation, () -> fileStatusLabel.setText(summary));
+            }
+
+            @Override
+            public void onNetworkStats(NetworkStats.Snapshot snapshot) {
+                deliverPeerEvent(generation, () -> telemetryLabel.setText(snapshot.formatTelemetry()));
             }
         });
         session.setRemoteVideoSink(frame -> {
@@ -949,6 +1031,8 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
 
     private void resetMediaUi() {
         systemAudioButton.setDisable(true);
+        sendFileButton.setDisable(true);
+        fileStatusLabel.setText("Chờ mở kênh truyền tệp P2P…");
         if (previewStage != null) previewStage.hide();
         videoView.clear();
         lastFrames = videoView.framesTotal();
@@ -1126,8 +1210,11 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             setPhoneMicMuted(now);
         });
         Label warning = AppTheme.label("Dùng tai nghe để tránh bị hú", "muted");
+        Region previewSpacer = new Region();
+        HBox.setHgrow(previewSpacer, Priority.ALWAYS);
+        previewInfo.getStyleClass().add("mono-box");
 
-        HBox bar = new HBox(14, previewInfo, flipBox, muteButton, warning);
+        HBox bar = new HBox(14, previewInfo, warning, previewSpacer, flipBox, muteButton);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("preview-bar");
 
@@ -1135,6 +1222,7 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         pane.setBottom(bar);
 
         previewStage = new Stage();
+        AppTheme.applyIcon(previewStage);
         previewStage.setTitle("Webcam từ điện thoại");
         previewStage.setScene(AppTheme.apply(new Scene(pane, 840, 540)));
     }
@@ -1154,11 +1242,13 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             previewInfo.setText(videoView.width() + "x" + videoView.height() + ", " + fps + " khung hình/giây");
         }
 
-        if (peer == null || lastSignalNs == 0) return;
-        double gap = (System.nanoTime() - lastSignalNs) / 1e9;
+        long signalNs = lastSignalNs;
+        if (peer == null || signalNs == 0) return;
+        double gap = (System.nanoTime() - signalNs) / 1e9;
         if (gap > 6) {
             if (!inGap) {
                 inGap = true;
+                gapStartNs = signalNs;
                 EventLog.add("MAT TIN HIEU tu dien thoai (qua 6 giay khong co tin)");
             }
             signalLabel.setText("Tín hiệu điện thoại: im lặng " + (int) gap + " giây" + gapSummary());
@@ -1166,8 +1256,9 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
             if (inGap) {
                 inGap = false;
                 gapCount++;
-                longestGapSec = Math.max(longestGapSec, gap + 6);
-                EventLog.add("Tin hieu dien thoai tro lai (im lang khoang " + Math.round(gap + 6) + " giay)");
+                double silenceSec = Math.max(6.0, (signalNs - gapStartNs) / 1e9);
+                longestGapSec = Math.max(longestGapSec, silenceSec);
+                EventLog.add("Tin hieu dien thoai tro lai (im lang khoang " + Math.round(silenceSec) + " giay)");
             }
             signalLabel.setText("Tín hiệu điện thoại: bình thường" + gapSummary());
         }
@@ -1215,6 +1306,31 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
                 : "Đã tắt truyền âm thanh. Màn hình, webcam và micro vẫn hoạt động.");
     }
 
+    private void chooseAndSendFile() {
+        PeerSession session = peer;
+        if (session == null) return;
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Chọn tệp gửi sang điện thoại (tối đa 50 MB)");
+        java.io.File chosen = chooser.showOpenDialog(stage);
+        if (chosen != null) session.sendFile(chosen.toPath());
+    }
+
+    private void openFilesFolder() {
+        Path dir = FileTransfer.defaultInboxDir();
+        worker.execute(() -> {
+            try {
+                java.nio.file.Files.createDirectories(dir);
+                if (SystemCheck.isMac()) {
+                    new ProcessBuilder("open", dir.toString()).start();
+                } else if (java.awt.Desktop.isDesktopSupported()) {
+                    java.awt.Desktop.getDesktop().open(dir.toFile());
+                }
+            } catch (Exception e) {
+                Platform.runLater(() -> fileStatusLabel.setText("Thư mục nhận tệp: " + dir));
+            }
+        });
+    }
+
     private void changeSystemAudio() {
         PeerSession session = peer;
         if (session == null) { updateSystemAudioUi(); return; }
@@ -1250,11 +1366,20 @@ public class PocketDockApp extends Application implements SignalingClient.Handle
         setShown(disconnectButton, connected);
         setShown(peerLabel, connected);
         setShown(channelLabel, connected);
+        setShown(protocolLabel, connected);
+        setShown(telemetryLabel, connected);
         setShown(mediaLabel, connected);
         setShown(signalLabel, connected);
         setShown(messagesLabel, connected);
         setShown(touchLabel, connected);
         setShown(retryButton, false);
+    }
+
+    private static ToggleButton navButton(String title, ToggleGroup group) {
+        ToggleButton button = new ToggleButton(title);
+        button.setToggleGroup(group);
+        button.getStyleClass().setAll("nav-tab");
+        return button;
     }
 
     private static void setShown(Node node, boolean on) {

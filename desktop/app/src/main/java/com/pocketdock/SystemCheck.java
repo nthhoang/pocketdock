@@ -271,8 +271,7 @@ public final class SystemCheck {
     }
 
     private static int httpStatus(String url, int timeoutSeconds) {
-        try {
-            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(timeoutSeconds)).build();
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(timeoutSeconds)).build()) {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofSeconds(timeoutSeconds)).GET().build();
             return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();

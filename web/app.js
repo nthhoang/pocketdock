@@ -9,7 +9,8 @@
   }
 
   function setLine(id, text) {
-    $('line-' + id).textContent = text;
+    const el = $('line-' + id);
+    if (el) el.textContent = text;
   }
 
   function log(text) {
@@ -71,6 +72,15 @@
 
   let pc = null;
   let control = null;
+  let fileChannel = null;
+  let fileSending = false;
+  let fileSendState = null;
+  let fileRx = null;
+  let fileDownloadUrl = null;
+  const FILE_CHUNK_SIZE = 16384;
+  const FILE_MAX_BYTES = 50 * 1024 * 1024;
+  const FILE_HIGH_WATER = 262144;
+  const FILE_LOW_WATER = 65536;
   let inputSupported = false;
   let presentationSupported = false;
   let permissionChecksSupported = false;
@@ -80,6 +90,11 @@
   let remoteSet = false;
   let pendingIce = [];
   let statsTimer = null;
+  let prevVideoBytes = null;
+  let prevVideoAt = 0;
+  let rttSum = 0;
+  let rttCount = 0;
+  let rttMax = 0;
   let heartbeatTimer = null;
   let pingSeq = 0;
   let hbSeq = 0;
@@ -190,7 +205,7 @@
     nativeScreenFullscreen = false;
     screenViewer.classList.remove('expanded', 'rotated');
     document.body.classList.remove('screen-expanded');
-    $('media').appendChild(controlDock);
+    controlDock.hidden = false;
     $('screen-expand').setAttribute('aria-expanded', 'false');
     unlockScreenOrientation();
     if (fullscreenElement() === screenViewer) {
@@ -208,7 +223,7 @@
     const version = ++screenViewVersion;
     screenViewer.classList.add('expanded');
     document.body.classList.add('screen-expanded');
-    screenViewer.appendChild(controlDock);
+    controlDock.hidden = true;
     $('screen-expand').setAttribute('aria-expanded', 'true');
     layoutScreenViewer();
     $('screen-close').focus({ preventScroll: true });
@@ -678,6 +693,7 @@
     $('screen-placeholder').hidden = hasFrame;
     screenEl.classList.toggle('remote-view-only', !screenInput);
     const hint = remoteInput.isPresenting() ? 'Hình ảnh xem trước của máy tính.'
+      : remoteInput.isKeyboard() ? 'Nhập văn bản hoặc nhấn phím tắt bên dưới.'
       : remoteInput.isRelative() ? 'Dùng bàn di chuột để điều khiển con trỏ.' : hasFrame
       ? control?.readyState === 'open' ? 'Chạm để chọn, chạm đúp để mở menu, vuốt hai ngón để cuộn.' : 'Đang mở điều khiển cảm ứng…'
       : 'Đang chờ hình ảnh để điều khiển máy tính.';
@@ -824,7 +840,9 @@
     };
 
     peer.ondatachannel = (e) => {
-      if (pc === peer) setupChannel(e.channel);
+      if (pc !== peer) return;
+      if (e.channel && e.channel.label === 'file') setupFileChannel(e.channel);
+      else setupChannel(e.channel);
     };
 
     peer.onconnectionstatechange = () => {
@@ -914,6 +932,237 @@
     };
   }
 
+  // ---------- truyền tệp P2P (phân mảnh 16 KB + backpressure + SHA-256) ----------
+
+  function formatBytes(n) {
+    if (n < 1024) return n + ' B';
+    if (n < 1048576) return (n / 1024).toFixed(1) + ' KB';
+    return (n / 1048576).toFixed(2) + ' MB';
+  }
+
+  async function sha256Hex(buffer) {
+    if (typeof crypto === 'undefined' || !crypto.subtle) return '';
+    try {
+      const digest = await crypto.subtle.digest('SHA-256', buffer);
+      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch (e) {
+      return '';
+    }
+  }
+
+  function setFileUi(statusText, pct = null) {
+    const status = $('file-status');
+    const bar = $('file-progress');
+    if (status) status.textContent = statusText;
+    if (bar) {
+      bar.hidden = pct === null;
+      if (pct !== null) bar.value = Math.max(0, Math.min(100, pct));
+    }
+    const btn = $('file-send');
+    if (btn) btn.disabled = fileSending || !fileChannel || fileChannel.readyState !== 'open';
+  }
+
+  function clearFileDownload() {
+    if (fileDownloadUrl && typeof URL !== 'undefined' && URL.revokeObjectURL) {
+      URL.revokeObjectURL(fileDownloadUrl);
+    }
+    fileDownloadUrl = null;
+    const link = $('file-download');
+    if (link) { link.hidden = true; link.removeAttribute?.('href'); }
+  }
+
+  function resetFileTransfer() {
+    fileChannel = null;
+    fileSending = false;
+    fileSendState = null;
+    fileRx = null;
+    clearFileDownload();
+    setFileUi('Chờ mở kênh truyền tệp P2P…', null);
+  }
+
+  function setupFileChannel(channel) {
+    fileChannel = channel;
+    if ('binaryType' in channel) channel.binaryType = 'arraybuffer';
+    if ('bufferedAmountLowThreshold' in channel) channel.bufferedAmountLowThreshold = FILE_LOW_WATER;
+    setFileUi('Đang mở kênh truyền tệp P2P…', null);
+    channel.onopen = () => {
+      if (fileChannel !== channel) return;
+      setFileUi('Sẵn sàng gửi/nhận tệp P2P (tối đa 50 MB, kiểm tra SHA-256).', null);
+      log('Kênh truyền tệp P2P: đã mở');
+    };
+    channel.onclose = () => {
+      if (fileChannel !== channel) return;
+      fileSending = false;
+      fileRx = null;
+      setFileUi('Kênh truyền tệp P2P đã đóng.', null);
+    };
+    channel.onmessage = (e) => {
+      if (fileChannel !== channel) return;
+      if (typeof e.data === 'string') {
+        handleFileText(e.data);
+      } else if (e.data instanceof ArrayBuffer) {
+        handleFileChunk(e.data);
+      } else if (e.data && typeof e.data.arrayBuffer === 'function') {
+        e.data.arrayBuffer().then(handleFileChunk).catch(() => {});
+      }
+    };
+  }
+
+  function handleFileText(text) {
+    let m;
+    try { m = JSON.parse(text); } catch (e) { return; }
+    if (m.t === 'file-start') {
+      if (!m.id || typeof m.size !== 'number' || m.size < 0 || m.size > FILE_MAX_BYTES) {
+        sendFileJson({ t: 'file-ack', id: m.id || '', ok: false, error: 'Tệp quá 50 MB' });
+        setFileUi('Từ chối tệp vượt giới hạn 50 MB.', null);
+        return;
+      }
+      clearFileDownload();
+      fileRx = {
+        id: m.id, name: String(m.name || 'tep-pocketdock').slice(0, 120),
+        size: m.size, sha256: String(m.sha256 || '').toLowerCase(),
+        chunks: [], received: 0, startedAt: performance.now(),
+      };
+      setFileUi('Đang nhận ' + fileRx.name + ' (' + formatBytes(fileRx.size) + ')…', 0);
+      if (fileRx.size === 0) finalizeFileRx();
+    } else if (m.t === 'file-cancel') {
+      fileRx = null;
+      setFileUi('Máy tính đã hủy truyền tệp.', null);
+    } else if (m.t === 'file-ack' && fileSendState && m.id === fileSendState.id) {
+      const st = fileSendState;
+      fileSendState = null;
+      const ms = Math.max(1, performance.now() - st.startedAt);
+      const speed = formatBytes((st.size * 1000) / ms) + '/s';
+      if (m.ok) {
+        setFileUi('Đã gửi ' + st.name + ' (' + formatBytes(st.size) + ', ' + speed + ', SHA-256 khớp).', null);
+        log('File P2P: đã gửi ' + st.name + ' (' + speed + ')');
+      } else {
+        setFileUi('Máy tính báo lỗi nhận ' + st.name + (m.error ? ': ' + m.error : '.'), null);
+      }
+    }
+  }
+
+  function handleFileChunk(buf) {
+    const rx = fileRx;
+    if (!rx) return;
+    if (rx.received + buf.byteLength > rx.size) {
+      const id = rx.id;
+      fileRx = null;
+      sendFileJson({ t: 'file-ack', id, ok: false, error: 'Vượt kích thước khai báo' });
+      setFileUi('Tệp nhận vượt kích thước khai báo.', null);
+      return;
+    }
+    rx.chunks.push(buf);
+    rx.received += buf.byteLength;
+    const pct = rx.size ? Math.min(99, Math.round((rx.received * 100) / rx.size)) : 100;
+    setFileUi('Đang nhận ' + rx.name + ': ' + pct + '% (' + formatBytes(rx.received) + ' / ' + formatBytes(rx.size) + ')', pct);
+    if (rx.received === rx.size) finalizeFileRx();
+  }
+
+  async function finalizeFileRx() {
+    const rx = fileRx;
+    fileRx = null;
+    if (!rx) return;
+    const merged = new Uint8Array(rx.size);
+    let offset = 0;
+    for (const chunk of rx.chunks) {
+      merged.set(new Uint8Array(chunk), offset);
+      offset += chunk.byteLength;
+    }
+    const actualSha = await sha256Hex(merged.buffer);
+    if (rx.sha256 && actualSha && actualSha !== rx.sha256) {
+      sendFileJson({ t: 'file-ack', id: rx.id, ok: false, error: 'Sai mã SHA-256' });
+      setFileUi('Lỗi toàn vẹn SHA-256 cho ' + rx.name + ' (đã hủy).', null);
+      return;
+    }
+    const ms = Math.max(1, performance.now() - rx.startedAt);
+    const speed = formatBytes((rx.size * 1000) / ms) + '/s';
+    sendFileJson({ t: 'file-ack', id: rx.id, ok: true, sha256: actualSha });
+    if (typeof Blob !== 'undefined' && typeof URL !== 'undefined' && URL.createObjectURL) {
+      fileDownloadUrl = URL.createObjectURL(new Blob([merged]));
+      const link = $('file-download');
+      if (link) {
+        link.href = fileDownloadUrl;
+        link.download = rx.name;
+        link.textContent = 'Tải ' + rx.name;
+        link.hidden = false;
+      }
+    }
+    setFileUi('Đã nhận ' + rx.name + ' (' + formatBytes(rx.size) + ', ' + speed
+      + (actualSha ? ', SHA-256 khớp' : '') + ').', null);
+    log('File P2P: đã nhận ' + rx.name + ' (' + speed + ')');
+  }
+
+  function sendFileJson(obj) {
+    if (fileChannel && fileChannel.readyState === 'open') {
+      try { fileChannel.send(JSON.stringify(obj)); } catch (e) { /* bỏ qua */ }
+    }
+  }
+
+  function waitFileDrain(channel) {
+    if ((channel.bufferedAmount || 0) <= FILE_HIGH_WATER) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const done = () => {
+        if (channel.removeEventListener) channel.removeEventListener('bufferedamountlow', onLow);
+        clearInterval(poll);
+        resolve();
+      };
+      const onLow = () => { if ((channel.bufferedAmount || 0) <= FILE_LOW_WATER) done(); };
+      if (channel.addEventListener) channel.addEventListener('bufferedamountlow', onLow);
+      const poll = setInterval(() => {
+        if (channel !== fileChannel || channel.readyState !== 'open') {
+          clearInterval(poll);
+          reject(new Error('Kênh truyền tệp đã đóng'));
+        } else if ((channel.bufferedAmount || 0) <= FILE_LOW_WATER) {
+          done();
+        }
+      }, 25);
+    });
+  }
+
+  async function sendP2pFile(file) {
+    const channel = fileChannel;
+    if (!file || !channel || channel.readyState !== 'open' || fileSending) return;
+    if (file.size > FILE_MAX_BYTES) {
+      setFileUi('Tệp vượt giới hạn ' + formatBytes(FILE_MAX_BYTES) + '.', null);
+      return;
+    }
+    fileSending = true;
+    const id = 'f' + Date.now().toString(36);
+    setFileUi('Đang tính SHA-256 cho ' + file.name + '…', 0);
+    try {
+      const data = await file.arrayBuffer();
+      const sha256 = await sha256Hex(data);
+      fileSendState = { id, name: file.name, size: data.byteLength, startedAt: performance.now() };
+      sendFileJson({ t: 'file-start', id, name: file.name, size: data.byteLength, sha256 });
+      for (let offset = 0; offset < data.byteLength; offset += FILE_CHUNK_SIZE) {
+        if (fileChannel !== channel || channel.readyState !== 'open') throw new Error('Mất kết nối');
+        await waitFileDrain(channel);
+        const end = Math.min(data.byteLength, offset + FILE_CHUNK_SIZE);
+        channel.send(data.slice(offset, end));
+        const pct = Math.round((end * 100) / Math.max(1, data.byteLength));
+        setFileUi('Đang gửi ' + file.name + ': ' + pct + '% (' + formatBytes(end) + ' / ' + formatBytes(data.byteLength) + ')', pct);
+      }
+      setFileUi('Đã gửi đủ ' + file.name + ', đang chờ máy tính kiểm tra SHA-256…', 100);
+    } catch (e) {
+      fileSendState = null;
+      sendFileJson({ t: 'file-cancel', id });
+      setFileUi('Lỗi gửi tệp: ' + (e.message || e), null);
+    } finally {
+      fileSending = false;
+      setFileUi($('file-status')?.textContent || '', $('file-progress')?.hidden ? null : $('file-progress')?.value);
+    }
+  }
+
+  $('file-send').addEventListener('click', () => {
+    if (!fileSending && fileChannel?.readyState === 'open') $('file-input').click?.();
+  });
+  $('file-input').addEventListener('change', (e) => {
+    const file = e.target?.files?.[0];
+    if (e.target) e.target.value = '';
+    if (file) sendP2pFile(file);
+  });
+
   async function onOffer(m, socket) {
     const peer = pc;
     await peer.setRemoteDescription({ type: 'offer', sdp: m.sdp });
@@ -978,6 +1227,21 @@
     if (video) {
       const size = (video.frameWidth || '?') + 'x' + (video.frameHeight || '?');
       setLine('video', 'Hình ảnh nhận: ' + size + ', ' + Math.round(video.framesPerSecond || 0) + ' khung hình/giây');
+      const nowMs = performance.now();
+      if (typeof video.bytesReceived === 'number') {
+        if (prevVideoBytes !== null && video.bytesReceived >= prevVideoBytes && nowMs > prevVideoAt) {
+          const kbps = ((video.bytesReceived - prevVideoBytes) * 8) / (nowMs - prevVideoAt);
+          const rate = kbps >= 1000 ? (kbps / 1000).toFixed(2) + ' Mbps' : Math.round(kbps) + ' kbps';
+          setLine('bitrate', 'Băng thông video: ' + rate);
+        }
+        prevVideoBytes = video.bytesReceived;
+        prevVideoAt = nowMs;
+      }
+      const lost = Math.max(0, video.packetsLost || 0);
+      const recv = video.packetsReceived || 0;
+      const lossPct = recv + lost > 0 ? ((lost * 100) / (recv + lost)).toFixed(2) + '%' : '0.00%';
+      const jitter = typeof video.jitter === 'number' ? (video.jitter * 1000).toFixed(1) + ' ms' : '—';
+      setLine('loss', 'Mất gói / Jitter: ' + lossPct + ' / ' + jitter);
     }
     if (audio) {
       setLine('audio', 'Âm thanh nhận: ' + (audio.packetsReceived > 0
@@ -986,9 +1250,18 @@
     if (pair) {
       const local = candidates[pair.localCandidateId];
       const remote = candidates[pair.remoteCandidateId];
+      const proto = local?.protocol ? local.protocol.toUpperCase() + ' · ' : '';
       const a = local ? local.candidateType : '?';
       const b = remote ? remote.candidateType : '?';
-      setLine('route', 'Đường truyền: ' + (CANDIDATE_VI[a] || a) + ' / ' + (CANDIDATE_VI[b] || b));
+      setLine('route', 'Đường truyền: ' + proto + (CANDIDATE_VI[a] || a) + ' / ' + (CANDIDATE_VI[b] || b));
+      if (typeof pair.currentRoundTripTime === 'number' && pair.currentRoundTripTime >= 0) {
+        const ms = pair.currentRoundTripTime * 1000;
+        rttSum += ms;
+        rttCount++;
+        rttMax = Math.max(rttMax, ms);
+        setLine('rtt', 'Độ trễ (RTT): ' + ms.toFixed(1) + ' ms (TB ' + (rttSum / rttCount).toFixed(1)
+          + ' ms, cao nhất ' + rttMax.toFixed(1) + ' ms)');
+      }
     }
   }
 
@@ -1308,6 +1581,11 @@
     soundPending = false;
     systemAudioSending = null;
     if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+    prevVideoBytes = null;
+    prevVideoAt = 0;
+    rttSum = 0;
+    rttCount = 0;
+    rttMax = 0;
     if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
     clearCameraTrack();
     clearMicTrack();
@@ -1315,6 +1593,7 @@
     pc = null;
     peer?.close();
     control = null;
+    resetFileTransfer();
     remoteSet = false;
     pendingIce = [];
     lanes.video = null;

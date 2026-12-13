@@ -334,18 +334,24 @@ func runStreaming() -> Int32 {
             if Date() >= nextRetry {
                 capture?.stop()
                 capture = nil
-                let c = Capture(ring: ring)
-                if let err = c.start(timeout: 5) {
-                    log("Khong mo duoc nguon am thanh he thong: " + err)
-                    nextRetry = Date().addingTimeInterval(3)
-                    // Bu nhip da tre trong luc cho
-                    nextNs = DispatchTime.now().uptimeNanoseconds - start
+                if !screenPermission() {
+                    // Khong goi SCShareableContent khi chua co quyen de tranh macOS bat pop-up xin quyen lien tuc.
+                    log("Chua co quyen Ghi man hinh (Screen Recording); tam gui im lang cho den khi cap quyen va mo lai app")
+                    nextRetry = Date().addingTimeInterval(30)
                 } else {
-                    log("Dang thu tu: Am thanh he thong macOS (" + c.formatText + ")")
-                    capture = c
-                    ring.clear()
-                    primed = false
-                    nextNs = DispatchTime.now().uptimeNanoseconds - start
+                    let c = Capture(ring: ring)
+                    if let err = c.start(timeout: 5) {
+                        log("Khong mo duoc nguon am thanh he thong: " + err)
+                        nextRetry = Date().addingTimeInterval(3)
+                        // Bu nhip da tre trong luc cho
+                        nextNs = DispatchTime.now().uptimeNanoseconds - start
+                    } else {
+                        log("Dang thu tu: Am thanh he thong macOS (" + c.formatText + ")")
+                        capture = c
+                        ring.clear()
+                        primed = false
+                        nextNs = DispatchTime.now().uptimeNanoseconds - start
+                    }
                 }
             }
         }

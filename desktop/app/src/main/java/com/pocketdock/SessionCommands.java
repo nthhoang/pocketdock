@@ -65,6 +65,14 @@ final class SessionCommands implements AutoCloseable {
 
     void execute(Runnable task) { queue.execute(task); }
 
+    String protocolSummary() {
+        String controlPlane = websocketOnly
+                ? "WebSocket (TCP)"
+                : "Java RMI (:" + registryPort + ") + WebSocket (TCP)";
+        return "Giao thức: " + controlPlane + " · WebRTC (UDP/DTLS/SCTP) · UDP LAN (:"
+                + LanDiscoveryClient.DEFAULT_PORT + ")";
+    }
+
     private SessionControl service() throws Exception {
         if (service == null) {
             service = (SessionControl) LocateRegistry.getRegistry(registryHost, registryPort,

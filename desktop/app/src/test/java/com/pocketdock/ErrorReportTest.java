@@ -45,4 +45,13 @@ class ErrorReportTest {
     void khongCoFileNhatKyThiRong(@TempDir Path dir) {
         assertTrue(ErrorReport.tail(dir.resolve("khong-co.txt"), 10).isEmpty());
     }
+
+    @Test
+    void xoayNhatKyKhiVuotGioiHan(@TempDir Path dir) throws IOException {
+        Path log = dir.resolve("m4-nhat-ky.txt");
+        Files.writeString(log, "0123456789");
+        EventLog.rotateIfOversized(log, 10);
+        assertTrue(!Files.exists(log));
+        assertEquals("0123456789", Files.readString(dir.resolve("m4-nhat-ky.old.txt")));
+    }
 }

@@ -5,9 +5,47 @@
   const TAP_DURATION_MS = 350;
   const MAX_DELTA = 160;
   const TEXT_REPLY_TIMEOUT_MS = 5000;
+  const SPEED_STORAGE_KEY = 'pocketdock.touchpadSpeed';
+  const SPEED_MIN = 0.5;
+  const SPEED_MAX = 4;
+  const SPEED_DEFAULT = 1;
 
-  function bindTouchpad(pad, send, enabled) {
+  function parseSpeed(value) {
+    const n = Number(value);
+    return Number.isFinite(n) ? Math.max(SPEED_MIN, Math.min(SPEED_MAX, n)) : SPEED_DEFAULT;
+  }
+
+  function formatSpeed(speed) {
+    return `${speed % 0.5 === 0 ? speed.toFixed(1) : speed.toFixed(2)}×`;
+  }
+
+  function bindSpeed($) {
+    const input = $('touchpad-speed');
+    const output = $('touchpad-speed-value');
+    let saved = null;
+    try { saved = window.localStorage?.getItem(SPEED_STORAGE_KEY); } catch (e) { /* storage unavailable */ }
+    let speed = parseSpeed(saved ?? SPEED_DEFAULT);
+
+    function sync() {
+      if (input) input.value = String(speed);
+      if (output) output.textContent = formatSpeed(speed);
+    }
+
+    function update() {
+      speed = parseSpeed(input.value);
+      sync();
+      try { window.localStorage?.setItem(SPEED_STORAGE_KEY, String(speed)); } catch (e) { /* storage unavailable */ }
+    }
+
+    input?.addEventListener('input', update);
+    input?.addEventListener('change', update);
+    sync();
+    return () => speed;
+  }
+
+  function bindTouchpad(pad, send, enabled, getSpeed) {
     const contacts = new Map();
+    const limit = (value) => Math.max(-MAX_DELTA, Math.min(MAX_DELTA, value));
     let gesture = null;
     let dx = 0;
     let dy = 0;
@@ -16,13 +54,13 @@
     function flush() {
       if (frame !== null) cancelAnimationFrame(frame);
       frame = null;
-      const x = Math.round(dx);
-      const y = Math.round(dy);
+      const x = limit(Math.round(dx));
+      const y = limit(Math.round(dy));
       dx -= x;
       dy -= y;
       if (!x && !y) return;
-      const limit = (value) => Math.max(-MAX_DELTA, Math.min(MAX_DELTA, value));
-      send({ action: gesture.scroll ? 'scroll' : 'move', dx: limit(x), dy: limit(y) }, true);
+      const ok = send({ action: gesture.scroll ? 'scroll' : 'move', dx: x, dy: y }, true);
+      if (ok && (Math.abs(dx) >= 1 || Math.abs(dy) >= 1)) frame = requestAnimationFrame(flush);
     }
 
     function clearFrame() {
@@ -67,16 +105,17 @@
         dx += (next.x - previous.x) / 2;
         dy += (next.y - previous.y) / 2;
       } else if (gesture.moved) {
-        dx += next.x - previous.x;
-        dy += next.y - previous.y;
+        const speed = getSpeed();
+        dx += (next.x - previous.x) * speed;
+        dy += (next.y - previous.y) * speed;
       } else {
-        dx = next.x - gesture.origin.x;
-        dy = next.y - gesture.origin.y;
-        if (Math.hypot(dx, dy) < TAP_DISTANCE) {
-          dx = dy = 0;
-          return;
-        }
+        const rawX = next.x - gesture.origin.x;
+        const rawY = next.y - gesture.origin.y;
+        if (Math.hypot(rawX, rawY) < TAP_DISTANCE) return;
         gesture.moved = true;
+        const speed = getSpeed();
+        dx = rawX * speed;
+        dy = rawY * speed;
       }
       if (frame === null) frame = requestAnimationFrame(flush);
     }
@@ -126,7 +165,8 @@
 
     const ready = () => connected && supported;
     const send = (message, continuous) => ready() && sendControl({ t: 'input', ...message }, continuous);
-    const stopGesture = bindTouchpad($('touchpad'), send, () => ready() && view === 'touchpad' && keyboard.hidden);
+    const getSpeed = bindSpeed($);
+    const stopGesture = bindTouchpad($('touchpad'), send, () => ready() && view === 'touchpad' && keyboard.hidden, getSpeed);
     const presenter = bindPresentation($, (key) => connected && presentationSupported && send({ action: 'key', key }));
 
     function refreshSend() {
@@ -140,10 +180,11 @@
       $('device-panel').hidden = view !== 'devices';
       $('presentation-panel').hidden = view !== 'presentation';
       $('presentation-mode').hidden = !presentationSupported;
+      const keyboardOpen = !keyboard.hidden;
       for (const mode of ['screen', 'touchpad', 'presentation', 'devices']) {
-        $(mode + '-mode').setAttribute('aria-pressed', String(view === mode));
+        $(mode + '-mode').setAttribute('aria-pressed', String(!keyboardOpen && view === mode));
       }
-      keyboardToggle.setAttribute('aria-expanded', String(!keyboard.hidden));
+      keyboardToggle.setAttribute('aria-expanded', String(keyboardOpen));
       presenter.setConnected(ready() && presentationSupported);
       refreshSend();
     }
@@ -185,7 +226,7 @@
     for (const mode of ['screen', 'touchpad', 'presentation', 'devices']) {
       $(mode + '-mode').addEventListener('click', () => {
         if ((mode === 'touchpad' && !ready()) || (mode === 'presentation' && !(ready() && presentationSupported))) return;
-        const changed = view !== mode;
+        const changed = view !== mode || !keyboard.hidden;
         selectView(mode);
         if (changed) window.scrollTo?.(0, 0);
       });
@@ -204,7 +245,6 @@
       }
       refresh();
       onModeChanged();
-      if (!keyboard.hidden) draft.focus();
     });
     draft.addEventListener('input', refreshSend);
     draft.addEventListener('compositionstart', () => { composing = true; refreshSend(); });
@@ -238,7 +278,8 @@
     return {
       setConnection,
       usesScreenInput: () => view === 'screen' && keyboard.hidden,
-      isRelative: () => view === 'touchpad',
+      isRelative: () => view === 'touchpad' && keyboard.hidden,
+      isKeyboard: () => !keyboard.hidden,
       isPresenting: () => view === 'presentation',
       resetDraft() {
         draft.value = '';

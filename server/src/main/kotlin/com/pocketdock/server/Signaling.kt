@@ -152,7 +152,20 @@ private fun msg(type: String, vararg fields: Pair<String, Any?>): String = build
     }
 }.toString()
 
-class SessionCoordinator(private val store: SessionStore, private val iceServers: JsonArray) : AutoCloseable {
+internal fun resolveClientKey(remoteHost: String, cfConnectingIp: String?, forwardedFor: String?): String {
+    val loopback = remoteHost == "127.0.0.1" || remoteHost == "::1"
+        || remoteHost == "0:0:0:0:0:0:0:1" || remoteHost.equals("localhost", ignoreCase = true)
+    if (!loopback) return remoteHost
+    val header = cfConnectingIp?.trim()?.takeIf { it.isNotEmpty() }
+        ?: forwardedFor?.substringBefore(',')?.trim()?.takeIf { it.isNotEmpty() }
+    return header ?: remoteHost
+}
+
+class SessionCoordinator(
+    private val store: SessionStore,
+    private val iceServers: JsonArray,
+    private val maxRooms: Int = 64,
+) : AutoCloseable {
     private val mutex = Mutex()
     private val legacyIceServers = stunOnly(iceServers)
     private class Connection(val self: ClientSocket, val clientKey: String) {
@@ -297,6 +310,7 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
 
     suspend fun createManaged(): SessionTicket = mutex.withLock {
         check(!closed) { "Session coordinator is closed" }
+        check(rooms.size < maxRooms) { "Too many active sessions" }
         val session = store.create()
         val bytes = ByteArray(32).also { SecureRandom().nextBytes(it) }
         val controlToken = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
@@ -347,10 +361,14 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
         route.webSocket("/ws") {
             val client = ClientSocket(this)
             val sender = launch { client.pump() }
-            val connection = Connection(client,
-                call.request.headers["CF-Connecting-IP"]
-                    ?: call.request.headers["X-Forwarded-For"]?.substringBefore(',')?.trim()
-                    ?: call.request.local.remoteHost)
+            val connection = Connection(
+                client,
+                resolveClientKey(
+                    call.request.local.remoteHost,
+                    call.request.headers["CF-Connecting-IP"],
+                    call.request.headers["X-Forwarded-For"],
+                ),
+            )
             try {
                 for (frame in incoming) {
                     if (frame !is Frame.Text) continue
@@ -377,6 +395,12 @@ class SessionCoordinator(private val store: SessionStore, private val iceServers
             "create_session" -> {
                 if (joinedRoom != null) return@with true
                 myRoom?.let { dropRoom(it, "new_session") }
+                myRoom = null
+                if (rooms.size >= maxRooms) {
+                    sendMsg(msg("control_rejected"))
+                    closeQuietly("too_many_sessions")
+                    return@with false
+                }
                 val session = store.create()
                 val room = Room(session)
                 room.desktop = self

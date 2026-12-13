@@ -20,8 +20,6 @@ import dev.onvoid.webrtc.RTCRtpTransceiver;
 import dev.onvoid.webrtc.RTCDegradationPreference;
 import dev.onvoid.webrtc.RTCRtpEncodingParameters;
 import dev.onvoid.webrtc.RTCRtpSendParameters;
-import dev.onvoid.webrtc.RTCStats;
-import dev.onvoid.webrtc.RTCStatsType;
 import dev.onvoid.webrtc.RTCRtpSender;
 import dev.onvoid.webrtc.RTCRtpReceiver;
 import dev.onvoid.webrtc.RTCRtpTransceiverDirection;
@@ -38,8 +36,11 @@ import dev.onvoid.webrtc.media.video.VideoTrackSink;
 
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
@@ -79,6 +80,14 @@ public final class PeerSession implements PeerConnectionObserver {
 
         /** Điện thoại bật hoặc tắt webcam, micro. kind là "webcam" hoặc "mic". */
         void onRemoteMedia(String kind, boolean on, String detail);
+
+        default void onFileChannelState(boolean open) { }
+
+        default void onFileStatus(String text) { }
+
+        default void onFileReceived(Path savedFile, String summary) { }
+
+        default void onNetworkStats(NetworkStats.Snapshot snapshot) { }
     }
 
     private static final String STREAM_ID = "pocketdock";
@@ -98,9 +107,14 @@ public final class PeerSession implements PeerConnectionObserver {
     private final AtomicBoolean checkingPermissions = new AtomicBoolean();
 
     private volatile java.util.concurrent.ScheduledExecutorService statsLogger;
+    private final NetworkStats networkStats = new NetworkStats();
+    private final AtomicInteger statsTick = new AtomicInteger();
     private volatile RTCPeerConnection pc;
     private volatile RTCDataChannel control;
     private volatile boolean controlChannelOpen;
+    private volatile RTCDataChannel fileChannel;
+    private volatile FileTransfer fileTransfer;
+    private volatile ExecutorService fileSender;
     private CustomVideoSource videoSource;
     private CustomVideoSource rxVideoSource;
     private CustomAudioSource audioSource;
@@ -225,9 +239,18 @@ public final class PeerSession implements PeerConnectionObserver {
             listener.onPeerState("Không dựng được làn nhận (bỏ qua): " + e.getMessage());
         }
 
-        // Kênh điều khiển phải tạo trước khi tạo offer
+        // Kênh điều khiển và kênh truyền tệp phải tạo trước khi tạo offer
         control = pc.createDataChannel("control", new RTCDataChannelInit());
         control.registerObserver(controlObserver);
+
+        fileSender = Executors.newSingleThreadExecutor(r -> {
+            Thread t = new Thread(r, "p2p-file-send");
+            t.setDaemon(true);
+            return t;
+        });
+        fileTransfer = new FileTransfer(FileTransfer.defaultInboxDir(), fileTransport, fileCallbacks);
+        fileChannel = pc.createDataChannel("file", new RTCDataChannelInit());
+        fileChannel.registerObserver(fileObserver);
 
         createOffer();
     }
@@ -464,7 +487,7 @@ public final class PeerSession implements PeerConnectionObserver {
 
     // ---------- nguồn hình, tiếng thử ----------
 
-    /** Ghi thống kê gửi hình mỗi 5 giây: số khung thật, lý do bị hạ chất lượng, kích thước hình đang mã hóa. */
+    /** Lấy thống kê WebRTC mỗi 2 giây cho giao diện Telemetry và ghi nhật ký mỗi 10 giây. */
     private void startStatsLogger() {
         if (statsLogger != null) return;
         statsLogger = java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
@@ -477,19 +500,17 @@ public final class PeerSession implements PeerConnectionObserver {
             if (p == null || closed || !mediaRunning) return;
             try {
                 p.getStats(report -> {
-                    for (RTCStats stats : report.getStats().values()) {
-                        if (stats.getType() != RTCStatsType.OUTBOUND_RTP) continue;
-                        java.util.Map<String, Object> a = stats.getAttributes();
-                        if (!"video".equals(String.valueOf(a.get("kind")))) continue;
-                        EventLog.add("Gui hinh: " + a.get("frameWidth") + "x" + a.get("frameHeight")
-                                + " @ " + a.get("framesPerSecond") + " khung/giay, han che=" + a.get("qualityLimitationReason")
-                                + ", da ma hoa " + a.get("framesEncoded") + " khung");
+                    if (closed) return;
+                    NetworkStats.Snapshot snapshot = networkStats.sample(report);
+                    listener.onNetworkStats(snapshot);
+                    if (statsTick.incrementAndGet() % 5 == 1) {
+                        EventLog.add(snapshot.formatLogLine());
                     }
                 });
             } catch (Throwable ignored) {
                 // thống kê chỉ để chẩn đoán
             }
-        }, 5, 5, java.util.concurrent.TimeUnit.SECONDS);
+        }, 2, 2, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     private void startMedia() {
@@ -534,14 +555,7 @@ public final class PeerSession implements PeerConnectionObserver {
                 hello.addProperty("from", "desktop");
                 sendControl(hello);
                 publishSystemAudioState();
-                if (listener.supportsRemoteInput()) {
-                    JsonObject capabilities = new JsonObject();
-                    capabilities.addProperty("t", "input-capabilities");
-                    capabilities.addProperty("version", RemoteInput.VERSION);
-                    capabilities.addProperty("presentation", true);
-                    capabilities.addProperty("permissionStatus", listener.supportsPermissionStatus());
-                    sendControl(capabilities);
-                }
+                publishInputCapabilities();
             }
         }
 
@@ -569,7 +583,10 @@ public final class PeerSession implements PeerConnectionObserver {
             }
             listener.onControlMessage(text.length() > 120 ? text.substring(0, 120) : text);
             switch (type) {
-                case "hello" -> publishSystemAudioState();
+                case "hello" -> {
+                    publishSystemAudioState();
+                    publishInputCapabilities();
+                }
                 case "ping" -> {
                     JsonObject pong = new JsonObject();
                     pong.addProperty("t", "pong");
@@ -597,6 +614,16 @@ public final class PeerSession implements PeerConnectionObserver {
 
     private boolean controlOpen() {
         return !closed && controlChannelOpen;
+    }
+
+    private void publishInputCapabilities() {
+        if (!listener.supportsRemoteInput()) return;
+        JsonObject capabilities = new JsonObject();
+        capabilities.addProperty("t", "input-capabilities");
+        capabilities.addProperty("version", RemoteInput.VERSION);
+        capabilities.addProperty("presentation", true);
+        capabilities.addProperty("permissionStatus", listener.supportsPermissionStatus());
+        sendControl(capabilities);
     }
 
     private void publishPermissionStatus() {
@@ -646,6 +673,98 @@ public final class PeerSession implements PeerConnectionObserver {
         }
     }
 
+    // ---------- kênh truyền tệp P2P ----------
+
+    public void sendFile(Path file) {
+        FileTransfer transfer = fileTransfer;
+        ExecutorService executor = fileSender;
+        if (closed || transfer == null || executor == null) {
+            listener.onFileStatus("Kênh truyền tệp P2P chưa sẵn sàng.");
+            return;
+        }
+        executor.execute(() -> transfer.sendFile(file));
+    }
+
+    private final FileTransfer.Transport fileTransport = new FileTransfer.Transport() {
+        @Override
+        public boolean isOpen() {
+            RTCDataChannel ch = fileChannel;
+            return !closed && ch != null && ch.getState() == RTCDataChannelState.OPEN;
+        }
+
+        @Override
+        public long bufferedAmount() {
+            RTCDataChannel ch = fileChannel;
+            return ch == null ? 0 : ch.getBufferedAmount();
+        }
+
+        @Override
+        public void sendText(String json) throws Exception {
+            RTCDataChannel ch = fileChannel;
+            if (ch == null || ch.getState() != RTCDataChannelState.OPEN) throw new IllegalStateException("Kênh tệp chưa mở");
+            ch.send(new RTCDataChannelBuffer(ByteBuffer.wrap(json.getBytes(StandardCharsets.UTF_8)), false));
+        }
+
+        @Override
+        public void sendBinary(byte[] data, int length) throws Exception {
+            RTCDataChannel ch = fileChannel;
+            if (ch == null || ch.getState() != RTCDataChannelState.OPEN) throw new IllegalStateException("Kênh tệp chưa mở");
+            ByteBuffer direct = ByteBuffer.allocateDirect(length);
+            direct.put(data, 0, length).flip();
+            ch.send(new RTCDataChannelBuffer(direct, true));
+        }
+    };
+
+    private final FileTransfer.Callbacks fileCallbacks = new FileTransfer.Callbacks() {
+        @Override
+        public void onProgress(String text) {
+            if (!closed) listener.onFileStatus(text);
+        }
+
+        @Override
+        public void onComplete(Path savedFile, String summary) {
+            if (!closed) listener.onFileReceived(savedFile, summary);
+        }
+
+        @Override
+        public void onError(String message) {
+            if (!closed) listener.onFileStatus(message);
+        }
+    };
+
+    private final RTCDataChannelObserver fileObserver = new RTCDataChannelObserver() {
+        @Override
+        public void onBufferedAmountChange(long previousAmount) {
+            FileTransfer transfer = fileTransfer;
+            if (transfer != null) transfer.onBufferedAmountChange();
+        }
+
+        @Override
+        public void onStateChange() {
+            RTCDataChannel ch = fileChannel;
+            if (ch == null || closed) return;
+            boolean open = ch.getState() == RTCDataChannelState.OPEN;
+            listener.onFileChannelState(open);
+            listener.onFileStatus(open ? "Sẵn sàng gửi/nhận tệp P2P (tối đa 50 MB, kiểm tra SHA-256)."
+                    : "Kênh truyền tệp P2P: " + ch.getState().name().toLowerCase());
+        }
+
+        @Override
+        public void onMessage(RTCDataChannelBuffer buffer) {
+            FileTransfer transfer = fileTransfer;
+            if (transfer == null || closed) return;
+            ByteBuffer copy = buffer.data.duplicate();
+            if (copy.remaining() > FileTransfer.CHUNK_SIZE * 4) return;
+            byte[] bytes = new byte[copy.remaining()];
+            copy.get(bytes);
+            if (buffer.binary) {
+                transfer.onBinaryChunk(bytes);
+            } else {
+                transfer.onTextMessage(new String(bytes, StandardCharsets.UTF_8));
+            }
+        }
+    };
+
     // ---------- đóng ----------
 
     public void close() {
@@ -661,6 +780,22 @@ public final class PeerSession implements PeerConnectionObserver {
             VideoTrack video = remoteVideo;
             VideoTrackSink sink = remoteVideoSink;
             if (video != null && sink != null) video.removeSink(sink);
+        });
+        quietly(() -> {
+            FileTransfer ft = fileTransfer;
+            if (ft != null) ft.close();
+        });
+        quietly(() -> {
+            ExecutorService fs = fileSender;
+            if (fs != null) fs.shutdownNow();
+        });
+        quietly(() -> {
+            RTCDataChannel channel = fileChannel;
+            if (channel != null) {
+                channel.unregisterObserver();
+                channel.close();
+                channel.dispose();
+            }
         });
         quietly(() -> {
             RTCDataChannel channel = control;
@@ -688,6 +823,9 @@ public final class PeerSession implements PeerConnectionObserver {
         quietly(() -> { if (rxAudioSource != null) rxAudioSource.dispose(); });
         pc = null;
         control = null;
+        fileChannel = null;
+        fileTransfer = null;
+        fileSender = null;
         remoteVideo = null;
         remoteVideoSink = null;
         remoteAudio = null;

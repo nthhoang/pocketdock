@@ -345,12 +345,11 @@ public final class AutoStack {
         log("Tu dong: chua co cloudflared, dang tai " + asset + " tu GitHub (lan dau co the mat vai phut)");
         Files.createDirectories(target.getParent());
         Path tgz = target.resolveSibling(asset);
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.ALWAYS)
-                .connectTimeout(Duration.ofSeconds(20)).build();
         HttpRequest request = HttpRequest.newBuilder(URI.create(CLOUDFLARED_RELEASES + asset))
                 .timeout(Duration.ofMinutes(5)).GET().build();
-        try {
+        try (HttpClient client = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.ALWAYS)
+                .connectTimeout(Duration.ofSeconds(20)).build()) {
             HttpResponse<Path> response = client.send(request, HttpResponse.BodyHandlers.ofFile(tgz));
             if (response.statusCode() != 200 || Files.size(tgz) < 1_000_000) {
                 Files.deleteIfExists(tgz);
@@ -376,12 +375,11 @@ public final class AutoStack {
         log("Tu dong: chua co cloudflared, dang tai tu GitHub (lan dau co the mat vai phut)");
         Files.createDirectories(target.getParent());
         Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
-        HttpClient client = HttpClient.newBuilder()
-                .followRedirects(HttpClient.Redirect.ALWAYS)
-                .connectTimeout(Duration.ofSeconds(20)).build();
         HttpRequest request = HttpRequest.newBuilder(URI.create(CLOUDFLARED_WINDOWS_URL))
                 .timeout(Duration.ofMinutes(5)).GET().build();
-        try {
+        try (HttpClient client = HttpClient.newBuilder()
+                .followRedirects(HttpClient.Redirect.ALWAYS)
+                .connectTimeout(Duration.ofSeconds(20)).build()) {
             HttpResponse<Path> response = client.send(request, HttpResponse.BodyHandlers.ofFile(tmp));
             if (response.statusCode() != 200 || Files.size(tmp) < 1_000_000) {
                 Files.deleteIfExists(tmp);
@@ -475,8 +473,7 @@ public final class AutoStack {
     }
 
     static boolean httpOk(String url, int timeoutMs) {
-        try {
-            HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(timeoutMs)).build();
+        try (HttpClient client = HttpClient.newBuilder().connectTimeout(Duration.ofMillis(timeoutMs)).build()) {
             HttpRequest request = HttpRequest.newBuilder(URI.create(url))
                     .timeout(Duration.ofMillis(timeoutMs)).GET().build();
             return client.send(request, HttpResponse.BodyHandlers.discarding()).statusCode() == 200;
