@@ -1003,7 +1003,7 @@
       if (fileChannel !== channel) return;
       if (typeof e.data === 'string') {
         handleFileText(e.data);
-      } else if (e.data instanceof ArrayBuffer) {
+      } else if (e.data instanceof ArrayBuffer || (e.data && typeof e.data.byteLength === 'number')) {
         handleFileChunk(e.data);
       } else if (e.data && typeof e.data.arrayBuffer === 'function') {
         e.data.arrayBuffer().then(handleFileChunk).catch(() => {});
@@ -1069,8 +1069,11 @@
     const merged = new Uint8Array(rx.size);
     let offset = 0;
     for (const chunk of rx.chunks) {
-      merged.set(new Uint8Array(chunk), offset);
-      offset += chunk.byteLength;
+      const bytes = ArrayBuffer.isView(chunk)
+        ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+        : new Uint8Array(chunk);
+      merged.set(bytes, offset);
+      offset += bytes.byteLength;
     }
     const actualSha = await sha256Hex(merged.buffer);
     if (rx.sha256 && actualSha && actualSha !== rx.sha256) {
